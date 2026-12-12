@@ -183,6 +183,16 @@ do
         return fallback
     end
 
+    local function get_bool_var_any(name1, name2, fallback)
+        local v = get_bool_var(name1, nil)
+        if v ~= nil then return v end
+        if name2 then
+            v = get_bool_var(name2, nil)
+            if v ~= nil then return v end
+        end
+        return fallback
+    end
+
     local function get_str_var(name, fallback)
         local ok, v = pcall(function() return Module:GetString(name) end)
         if ok and v ~= nil and v ~= "" then return v end
@@ -200,6 +210,7 @@ do
     local show_jcnt = true
     local use_osu_combo = true
     local use_osu_judge6 = false
+    local show_result_card = true
     local is_score_v2 = false
     local has_tail_judge = false
     local current_od = 8.0
@@ -274,10 +285,13 @@ do
     local score_num = 0
     local bonus = 100
     local osu_combo = 0
+    local max_osu_combo = 0
     local perfect_osu_combo = 0
     local combo_coeff = 0
     local max_combo_coeff = 1
     local tail_early_bad = false
+    local last_note_end_ms = 0
+    local cached_tmp_font = nil
 
     -- Fallback OnHit LN state
     local ln_state = {}
@@ -327,6 +341,7 @@ do
     local function set_osu_combo(val, immediate)
         local prev = osu_combo
         osu_combo = val
+        if val > max_osu_combo then max_osu_combo = val end
         if active and use_osu_combo and node_combo then
             if immediate then
                 local s = tostring(val)
@@ -571,9 +586,190 @@ do
         tick_visual_anim()
     end
 
+    local function get_cs_type(fullName)
+        if not CS then return nil end
+        local t = CS.System.Type.GetType(fullName)
+        if t then return t end
+        local asms = CS.System.AppDomain.CurrentDomain:GetAssemblies()
+        local shortName = fullName:match("^([^,]+)")
+        for i = 0, asms.Length - 1 do
+            local tt = asms[i]:GetType(shortName)
+            if tt then return tt end
+        end
+        return nil
+    end
+
+    local function destroy_result_card()
+        if not CS then return end
+        pcall(function()
+            local old = CS.UnityEngine.GameObject.Find("KeyBridge_OsuResultOverlay")
+            if old and not old:Equals(nil) then
+                CS.UnityEngine.Object.Destroy(old)
+            end
+        end)
+    end
+
+    local function is_natural_finish()
+        local cp_finished = nil
+        if CS then
+            pcall(function()
+                local cpType = typeof(CS.Malody.Play.ChartPlayer)
+                local cp = cpType and CS.UnityEngine.Object.FindObjectOfType(cpType)
+                if cp and not cp:Equals(nil) then
+                    local flags = CS.System.Reflection.BindingFlags.__CastFrom(60)
+                    local m = cpType:GetMethod("get_IsFinished", flags)
+                    if m then
+                        cp_finished = m:Invoke(cp, CS.System.Reflection.BindingFlags.__CastFrom(0), nil, nil, nil)
+                    end
+                end
+            end)
+        end
+        if cp_finished ~= nil then return cp_finished == true end
+        local total_j = counts[1] + counts[2] + counts[3] + counts[4] + counts[5] + counts[6]
+        if use_independent_engine and last_note_end_ms > 0 then
+            return (Game:Time() >= last_note_end_ms - 500) or (total_j >= notes_count)
+        end
+        return notes_count > 0 and total_j >= notes_count * 0.95
+    end
+
+    local function spawn_result_card()
+        if not CS or not active or not show_result_card then return end
+        if not is_natural_finish() then return end
+        if use_independent_engine and dl_ptr <= dl_len then
+            local prev_j6 = use_osu_judge6
+            use_osu_judge6 = false
+            local end_t = max(Game:Time(), last_note_end_ms + (W.miss * 1.5 + 250) * speed_factor)
+            pcall(ind_advance, end_t)
+            use_osu_judge6 = prev_j6
+        end
+        local total_j = counts[1] + counts[2] + counts[3] + counts[4] + counts[5] + counts[6]
+        if total_j <= 0 then return end
+
+        local font = cached_tmp_font
+        if (not font) and node_score and node_score.gameObject then
+            pcall(function()
+                local tmpType = get_cs_type("TMPro.TMP_Text, Unity.TextMeshPro")
+                local st = tmpType and node_score.gameObject:GetComponentInChildren(tmpType, true)
+                if st then font = st.font end
+            end)
+        end
+        if not font then return end
+
+        pcall(function()
+            local U = CS.UnityEngine
+            local flags = CS.System.Reflection.BindingFlags.__CastFrom(52)
+            local cvType = get_cs_type("UnityEngine.Canvas, UnityEngine.UIModule")
+            local rmType = get_cs_type("UnityEngine.RenderMode, UnityEngine.UIModule")
+            local scalerType = get_cs_type("UnityEngine.UI.CanvasScaler, UnityEngine.UI")
+            local smType = get_cs_type("UnityEngine.UI.CanvasScaler+ScaleMode, UnityEngine.UI")
+            local rayType = get_cs_type("UnityEngine.UI.GraphicRaycaster, UnityEngine.UI")
+            local imgType = get_cs_type("UnityEngine.UI.Image, UnityEngine.UI")
+            local btnType = get_cs_type("UnityEngine.UI.Button, UnityEngine.UI")
+            local tmpUGUI = get_cs_type("TMPro.TextMeshProUGUI, Unity.TextMeshPro")
+            if not (cvType and scalerType and rayType and imgType and btnType and tmpUGUI) then return end
+
+            destroy_result_card()
+
+            local rootGo = U.GameObject("KeyBridge_OsuResultOverlay")
+            U.Object.DontDestroyOnLoad(rootGo)
+            local cv = rootGo:AddComponent(cvType)
+            if rmType then cv.renderMode = CS.System.Enum.ToObject(rmType, 0) end
+            cv.sortingOrder = 9999
+            local sc = rootGo:AddComponent(scalerType)
+            if smType then sc.uiScaleMode = CS.System.Enum.ToObject(smType, 1) end
+            sc.referenceResolution = U.Vector2(1920, 1080)
+            sc.matchWidthOrHeight = 1.0
+            rootGo:AddComponent(rayType)
+
+            -- Top-left open band below LIKE/DISLIKE/DONATE and above Rank diamond: zero overlap with native SceneResult UI!
+            local borderGo = U.GameObject("CardBorder")
+            borderGo.transform:SetParent(rootGo.transform, false)
+            local borderImg = borderGo:AddComponent(imgType)
+            borderImg.color = U.Color(0.32, 0.78, 0.90, 0.62)
+            local brt = borderGo:GetComponent(typeof(U.RectTransform))
+            brt.anchorMin = U.Vector2(0, 1); brt.anchorMax = U.Vector2(0, 1); brt.pivot = U.Vector2(0, 1)
+            brt.anchoredPosition = U.Vector2(24, -108)
+            brt.sizeDelta = U.Vector2(530, 198)
+
+            local cardGo = U.GameObject("Card")
+            cardGo.transform:SetParent(borderGo.transform, false)
+            local bg = cardGo:AddComponent(imgType)
+            bg.color = U.Color(0.05, 0.08, 0.12, 0.90)
+            local rt = cardGo:GetComponent(typeof(U.RectTransform))
+            rt.anchorMin = U.Vector2(0, 0); rt.anchorMax = U.Vector2(1, 1)
+            rt.offsetMin = U.Vector2(2, 2); rt.offsetMax = U.Vector2(-2, -2)
+
+            -- Pure C# PersistentCall on Button.onClick -> rootGo.SetActive(false): zero Lua delegates, safe after LuaEnv.Dispose()!
+            local btn = cardGo:AddComponent(btnType)
+            btn.targetGraphic = bg
+            local ev = btn.onClick
+            local evBase = typeof(U.Events.UnityEventBase)
+            local pcg = evBase:GetField("m_PersistentCalls", flags):GetValue(ev)
+            local listObj = pcg:GetType():GetField("m_Calls", flags):GetValue(pcg)
+            local pcType = listObj:GetType():GetGenericArguments()[0]
+            local pc = CS.System.Activator.CreateInstance(pcType)
+            pcType:GetField("m_Target", flags):SetValue(pc, rootGo)
+            local asmF = pcType:GetField("m_TargetAssemblyTypeName", flags)
+            if asmF then asmF:SetValue(pc, rootGo:GetType().AssemblyQualifiedName) end
+            pcType:GetField("m_MethodName", flags):SetValue(pc, "SetActive")
+            local modeF = pcType:GetField("m_Mode", flags)
+            modeF:SetValue(pc, CS.System.Enum.Parse(modeF.FieldType, "Bool"))
+            local argsObj = pcType:GetField("m_Arguments", flags):GetValue(pc)
+            argsObj:GetType():GetField("m_BoolArgument", flags):SetValue(argsObj, false)
+            local csF = pcType:GetField("m_CallState", flags)
+            csF:SetValue(pc, CS.System.Enum.Parse(csF.FieldType, "RuntimeOnly"))
+            listObj:Add(pc)
+            evBase:GetField("m_CallsDirty", flags):SetValue(ev, true)
+
+            local modeStr = fmt("OD%.1f %s · %s", current_od, is_score_v2 and "V2" or "V1", has_tail_judge and "尾判开" or "尾判关")
+            local maStr = (counts[2] > 0) and fmt("MA %.2f", counts[1] / counts[2]) or "MA inf"
+
+            local tGo = U.GameObject("BodyText")
+            tGo.transform:SetParent(cardGo.transform, false)
+            local tt = tGo:AddComponent(tmpUGUI)
+            tt.font = font
+            tt.fontSize = 20
+            tt.lineSpacing = 4
+            tt.richText = true
+            tt.raycastTarget = false
+            tt.text = fmt(
+                "<size=20><color=#8CE8FF><b>OSU!MANIA 结算</b></color>  <color=#9BB6C4>%s</color></size>\n" ..
+                "<size=34><color=#FFD966><b>%08d</b></color></size>   <size=28><color=#7CE8FF><b>%.2f%%</b></color></size>\n" ..
+                "<size=20><color=#FFFFFF>MAX COMBO %d</color>    <color=#B5F2C9>%s</color></size>\n" ..
+                "<size=19><color=#84F5FF>彩300 %d</color>   <color=#FFD966>300 %d</color>   <color=#66D9FF>200 %d</color>\n" ..
+                "<color=#7CFF9B>100 %d</color>     <color=#D696FF>50 %d</color>     <color=#FF7070>MISS %d</color></size>\n" ..
+                "<size=15><color=#8099A8>点击卡片关闭 · 重开/下局或 45 秒后自动消失</color></size>",
+                modeStr, floor(score_num + 0.5), last_acc_val * 100,
+                max_osu_combo, maStr,
+                counts[1], counts[2], counts[3],
+                counts[4], counts[5], counts[6]
+            )
+            local trt = tGo:GetComponent(typeof(U.RectTransform))
+            trt.anchorMin = U.Vector2(0, 0); trt.anchorMax = U.Vector2(1, 1)
+            trt.offsetMin = U.Vector2(16, 10); trt.offsetMax = U.Vector2(-16, -10)
+
+            -- Top-right subtle dismiss glyph ("×")
+            local xGo = U.GameObject("CloseGlyph")
+            xGo.transform:SetParent(cardGo.transform, false)
+            local xt = xGo:AddComponent(tmpUGUI)
+            xt.font = font
+            xt.fontSize = 24
+            xt.richText = true
+            xt.raycastTarget = false
+            xt.text = "<color=#8FA9B8>×</color>"
+            local xrt = xGo:GetComponent(typeof(U.RectTransform))
+            xrt.anchorMin = U.Vector2(1, 1); xrt.anchorMax = U.Vector2(1, 1); xrt.pivot = U.Vector2(1, 1)
+            xrt.anchoredPosition = U.Vector2(-12, -6)
+            xrt.sizeDelta = U.Vector2(24, 28)
+
+            U.Object.Destroy(rootGo, 45.0)
+        end)
+    end
+
     local function detach_visual_hooks()
         set_precull_listener(nil, false)
         watch_cam = nil
+        cached_tmp_font = nil
         restore_hidden_combos()
         judge_anim_active = false
         combo_anim_active = false
@@ -622,10 +818,6 @@ do
                     seenC[id] = true
                     found[#found + 1] = m
                 end
-                for _, cname in ipairs({ "score-combo", "combo", "Combo", "malody_combo" }) do
-                    local m = Module:Find(cname)
-                    if m then add_combo(m) end
-                end
                 for _, tname in ipairs({ "SkinRuntimeNumber", "SkinRuntimeText" }) do
                     pcall(function()
                         local ct = typeof(CS.Malody.Scene.Play.Skin.Module[tname])
@@ -646,6 +838,12 @@ do
                             end
                         end
                     end)
+                end
+                if #found == 0 then
+                    for _, cname in ipairs({ "score-combo", "combo", "Combo", "malody_combo" }) do
+                        local m = Module:Find(cname)
+                        if m then add_combo(m); break end
+                    end
                 end
                 local targetScale = 1.0
                 if #found > 0 then
@@ -823,15 +1021,26 @@ do
                             end
                         end
                     end
-                    for _, jname in ipairs({ "judge", "judge-1", "judge-2", "judge-3", "judge-4" }) do
-                        local m = Module:Find(jname)
-                        if m and m.gameObject then register_go(m.gameObject, m) end
+                    if #native_judges == 0 then
+                        for _, jname in ipairs({ "judge", "judge-1", "judge-2", "judge-3", "judge-4" }) do
+                            local m = Module:Find(jname)
+                            if m and m.gameObject then register_go(m.gameObject, m) end
+                        end
                     end
                 end
             end
 
             if #native_judges > 0 then
                 set_precull_listener(precull_judge_sprite, true)
+            end
+
+            -- 3. Cache TMP font once at Init() for zero-overhead Result Card creation on OnFinish()
+            if show_result_card and node_score and node_score.gameObject then
+                pcall(function()
+                    local tmpType = get_cs_type("TMPro.TMP_Text, Unity.TextMeshPro")
+                    local st = tmpType and node_score.gameObject:GetComponentInChildren(tmpType, true)
+                    if st then cached_tmp_font = st.font end
+                end)
             end
         end)
     end
@@ -1187,6 +1396,7 @@ do
         last_clock = nil
         dl_time, dl_kind, dl_idx = {}, {}, {}
         dl_ptr, dl_len = 1, 0
+        last_note_end_ms = 0
         if not chart_notes or #chart_notes == 0 then return end
 
         local dls = {}
@@ -1194,6 +1404,7 @@ do
         local tail_ok_song = (is_score_v2 and (W.ok * 1.5) or W.ok) * speed_factor
         for i = 1, #chart_notes do
             local n = chart_notes[i]
+            if n.en > last_note_end_ms then last_note_end_ms = n.en end
             local col = n.col
             if not lanes_idx[col] then
                 lanes_idx[col] = {}
@@ -1253,6 +1464,7 @@ do
         last_acc_val = 1.0
         hud_dirty, combo_dirty = false, false
         last_hud_flush_ms = -1e9
+        max_osu_combo = 0
         set_osu_combo(0, true)
         perfect_osu_combo = 0
         combo_coeff = 0
@@ -1279,7 +1491,7 @@ do
         for i = 1, max(1, key_count) do ln_state[i] = { 0, 0, false, false } end
         input_type = 0
         tail_early_bad = false
-        if use_independent_engine then build_independent_tables() end
+        if use_independent_engine then build_independent_tables() else last_note_end_ms = 0 end
         last_score_txt, last_acc_txt, last_combo_txt, last_ratio_txt = nil, nil, nil, nil
         if active then
             if node_score then last_score_txt = "OSU 00000000"; node_score.Text = last_score_txt end
@@ -1299,6 +1511,7 @@ do
     end
 
     local function init_sim()
+        destroy_result_card()
         node_score = Module:Find("kb_osu_score")
         node_acc   = Module:Find("kb_osu_acc")
         node_combo = Module:Find("kb_osu_combo")
@@ -1314,9 +1527,10 @@ do
 
         active = get_bool_var("Osu 实时显示 (Acc/Score)", true)
         show_ratio = get_bool_var("显示彩黄比 (PF:GR)", true)
-        show_jcnt = get_bool_var("显示 Osu 判定计数 (彩300~Miss)", get_bool_var("显示 Osu 判定计数 (MAX~Miss)", true))
-        use_osu_combo = get_bool_var("Osu 连击替换原连击 (隐藏原连击)", get_bool_var("Osu 连击原地替换原连击 (隐藏原连击)", true))
+        show_jcnt = get_bool_var_any("显示 Osu 判定计数 (彩300~Miss)", "显示 Osu 判定计数 (MAX~Miss)", true)
+        use_osu_combo = get_bool_var_any("Osu 连击替换原连击 (隐藏原连击)", "Osu 连击原地替换原连击 (隐藏原连击)", true)
         use_osu_judge6 = get_bool_var("Osu 6档判定显示 (保留原动画)", false)
+        show_result_card = get_bool_var("结算页保留 Osu 成绩卡片", true)
         set_node_visible("score", node_score, active)
         set_node_visible("acc",   node_acc,   active)
         set_node_visible("combo", node_combo, active and use_osu_combo)
@@ -1474,6 +1688,7 @@ do
 
     function OnRetry(...)
         if prevRetry then prevRetry(...) end
+        destroy_result_card()
         if active then
             pcall(reset_state)
             if use_osu_combo then rehide_native_combos() end
@@ -1518,6 +1733,7 @@ do
     end
 
     function OnFinish(...)
+        pcall(spawn_result_card)
         active = false
         use_independent_engine = false
         detach_visual_hooks()

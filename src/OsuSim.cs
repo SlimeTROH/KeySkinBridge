@@ -18,6 +18,7 @@ namespace KeySkin
         public bool ShowJudgeCounts = true;
         public bool ShowJudge6 = false; // false = keep native 4-tier judge; true = swap native judge sprite to 6-tier osu! sprite while preserving 100% of original animation!
         public bool ReplaceNativeCombo = true; // true = hide native Malody combo and show osu! combo in-place; false = keep native Malody combo untouched
+        public bool ShowResultCard = true; // true = show floating osu!mania result card on natural song finish (click to close / auto-clear)
 
         // Normalized Malody V screen coordinates: X in [0..100] (left->right), Y in [0..100] (bottom->top),
         // FontSize in % of screen height. Pivot = 5 (MiddleRight) for clean right-edge alignment.
@@ -62,6 +63,7 @@ namespace KeySkin
         public const string VarShowJudgeCnt  = "显示 Osu 判定计数 (彩300~Miss)";
         public const string VarJudge6        = "Osu 6档判定显示 (保留原动画)";
         public const string VarReplaceCombo  = "Osu 连击替换原连击 (隐藏原连击)";
+        public const string VarResultCard    = "结算页保留 Osu 成绩卡片";
         public const string VarLnCut         = "投机取巧缩短 (px, 0=关闭)";
 
         public const string NodeScore    = "kb_osu_score";
@@ -82,7 +84,7 @@ namespace KeySkin
             NodeScore, NodeAcc, NodeCombo, NodeRatio,
             "kb_osu_c0", "kb_osu_c1", "kb_osu_c2", "kb_osu_c3", "kb_osu_c4", "kb_osu_c5", "kb_osu_c6",
             "kb_osu_j1", "kb_osu_j2", "kb_osu_j3", "kb_osu_j4", "kb_osu_j5", "kb_osu_j6",
-            VarEnable, VarOd, VarUseOsuOd, VarScoreV2, "Osu 尾判模式 (auto/on/off)", "Osu 尾判模式 (开启Turbo尾判时勾选)", VarShowRatio, VarShowJudgeCnt, "显示 Osu 判定计数 (MAX~Miss)", VarJudge6, VarReplaceCombo, "Osu 连击原地替换原连击 (隐藏原连击)", "显示 Osu 连击 (不涨长条连击)", "显示 Osu 连击 (独立显示)", "Osu 连击同步 (防长条乱加连)", VarLnCut
+            VarEnable, VarOd, VarUseOsuOd, VarScoreV2, "Osu 尾判模式 (auto/on/off)", "Osu 尾判模式 (开启Turbo尾判时勾选)", VarShowRatio, VarShowJudgeCnt, "显示 Osu 判定计数 (MAX~Miss)", VarJudge6, VarReplaceCombo, "Osu 连击原地替换原连击 (隐藏原连击)", "显示 Osu 连击 (不涨长条连击)", "显示 Osu 连击 (独立显示)", "Osu 连击同步 (防长条乱加连)", VarResultCard, VarLnCut
         };
 
         static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
@@ -203,7 +205,8 @@ namespace KeySkin
             list.Add(MakeBoolVar(VarShowJudgeCnt, opts.ShowJudgeCounts,    965));
             list.Add(MakeBoolVar(VarReplaceCombo, opts.ReplaceNativeCombo, 966));
             list.Add(MakeBoolVar(VarJudge6,       opts.ShowJudge6,         967));
-            list.Add(MakeStringVar(VarLnCut,      NumCut(lnCutPx),         968));
+            list.Add(MakeBoolVar(VarResultCard,   opts.ShowResultCard,     968));
+            list.Add(MakeStringVar(VarLnCut,      NumCut(lnCutPx),         969));
             return list;
         }
 
@@ -326,6 +329,10 @@ namespace KeySkin
                         case "Osu 连击原地替换原连击 (隐藏原连击)":
                             foundAny = true;
                             target.ReplaceNativeCombo = sv.I(3) != 0;
+                            break;
+                        case VarResultCard:
+                            foundAny = true;
+                            target.ShowResultCard = sv.I(3) != 0;
                             break;
                         case VarLnCut:
                             if (double.TryParse(sv.S(2), NumberStyles.Float, CultureInfo.InvariantCulture, out double lc))

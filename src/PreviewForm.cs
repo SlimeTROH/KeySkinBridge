@@ -398,6 +398,7 @@ namespace KeySkin
         readonly CheckBox chkShowJudgeCnt = new CheckBox { Text = "显示各判定计数 (彩300~Miss)", AutoSize = true };
         readonly CheckBox chkJudge6 = new CheckBox { Text = "默认开 6 档判定 (保留原动画)", AutoSize = true };
         readonly CheckBox chkReplaceCombo = new CheckBox { Text = "Osu 连击替换原连击（隐藏原连击，防长条乱涨）", AutoSize = true };
+        readonly CheckBox chkResultCard = new CheckBox { Text = "结算页保留 Osu 成绩卡片（点卡片即关）", AutoSize = true };
 
         readonly NumericUpDown numScoreX = MakePctBox(), numScoreY = MakePctBox(), numScoreSz = MakeSizeBox();
         readonly NumericUpDown numAccX = MakePctBox(), numAccY = MakePctBox(), numAccSz = MakeSizeBox();
@@ -568,8 +569,12 @@ namespace KeySkin
             right.Controls.Add(chkJudge6);
 
             chkReplaceCombo.Checked = simOpts.ReplaceNativeCombo;
-            chkReplaceCombo.Margin = DpPad(2, 2, 2, 3);
+            chkReplaceCombo.Margin = DpPad(2, 2, 2, 2);
             right.Controls.Add(chkReplaceCombo);
+
+            chkResultCard.Checked = simOpts.ShowResultCard;
+            chkResultCard.Margin = DpPad(2, 2, 2, 3);
+            right.Controls.Add(chkResultCard);
 
             right.Controls.Add(new Label
             {
@@ -691,6 +696,7 @@ namespace KeySkin
                 simOpts.ShowJudgeCounts = chkShowJudgeCnt.Checked;
                 simOpts.ShowJudge6 = chkJudge6.Checked;
                 simOpts.ReplaceNativeCombo = chkReplaceCombo.Checked;
+                simOpts.ShowResultCard = chkResultCard.Checked;
                 simOpts.ScoreX = (double)numScoreX.Value;
                 simOpts.ScoreY = (double)numScoreY.Value;
                 simOpts.ScoreFontSize = (double)numScoreSz.Value;
@@ -714,6 +720,7 @@ namespace KeySkin
             chkShowJudgeCnt.CheckedChanged += simChanged;
             chkJudge6.CheckedChanged += simChanged;
             chkReplaceCombo.CheckedChanged += simChanged;
+            chkResultCard.CheckedChanged += simChanged;
             foreach (var box in new[] { numScoreX, numScoreY, numScoreSz, numAccX, numAccY, numAccSz, numRatioX, numRatioY, numRatioSz, numJcntX, numJcntY, numJcntSz })
                 box.ValueChanged += simChanged;
         }
@@ -740,7 +747,7 @@ namespace KeySkin
         void UpdateSimEnableState()
         {
             bool on = chkSimEnable.Checked;
-            numOd.Enabled = chkAutoOsuOd.Enabled = chkScoreV2.Enabled = chkShowRatio.Enabled = chkShowJudgeCnt.Enabled = chkJudge6.Enabled = chkReplaceCombo.Enabled = on;
+            numOd.Enabled = chkAutoOsuOd.Enabled = chkScoreV2.Enabled = chkShowRatio.Enabled = chkShowJudgeCnt.Enabled = chkJudge6.Enabled = chkReplaceCombo.Enabled = chkResultCard.Enabled = on;
             numScoreX.Enabled = numScoreY.Enabled = numScoreSz.Enabled = on;
             numAccX.Enabled = numAccY.Enabled = numAccSz.Enabled = on;
             numRatioX.Enabled = numRatioY.Enabled = numRatioSz.Enabled = on && chkShowRatio.Checked;
