@@ -1,0 +1,23 @@
+# Build artifacts & local conversion outputs
+outputs/
+bin/
+obj/
+*.exe
+*.zip
+*.msz
+*.msp
+*.osk
+*.tmp
+
+# Local verification scratch & isolated player workspaces
+work/
+HANDOFF.md
+
+# Python & editor caches
+__pycache__/
+*.py[cod]
+.vscode/
+.vs/
+*.user
+Thumbs.db
+.DS_Store

@@ -1,0 +1,862 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace KeySkin
+{
+    // Same-version in-place LN tail shortening ("投机取巧模式") for engines with glitch-free support:
+    // osu!mania (.osk) -> .osk | Malody V (.msp) -> .msp.
+    // Preserves every original asset/layout/audio and never stacks on top of existing cuts.
+    internal static class LnCutAdjust
+    {
+        static readonly Encoding Utf8 = new UTF8Encoding(false);
+        const string StandaloneMarkerBegin = "-- [KeyBridge-LnCut-Standalone-Begin]";
+        const string StandaloneMarkerEnd = "-- [KeyBridge-LnCut-Standalone-End]";
+
+        static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
+        static string Num(double v) => v.ToString("0.#", CultureInfo.InvariantCulture);
+        static string StripLnSuffix(string text)
+            => Regex.Replace((text ?? "").Trim(), @"\s*\((?:LN-[0-9]+(?:\.[0-9]+)?px(?:\s*·\s*OsuSim)?|OsuSim)\)\s*$", "", RegexOptions.IgnoreCase).Trim();
+        static string ApplyLnSuffix(string text, double cut, bool osuSim = false)
+        {
+            string b = StripLnSuffix(text);
+            if (b.Length == 0) b = "Key Skin";
+            if (osuSim && cut <= 0.5) return b + " (OsuSim)";
+            if (osuSim) return b + " (LN-" + Num(cut) + "px · OsuSim)";
+            return b + " (LN-" + Num(cut) + "px)";
+        }
+        static string CleanFileName(string raw, string fallback)
+        {
+            string s = Regex.Replace(raw ?? "", @"[\x00-\x1f<>:""/\\|?*]+", "_").Trim(' ', '.');
+            if (s.Length > 84) s = s.Substring(0, 84).TrimEnd();
+            if (s.Length == 0) s = fallback;
+            if (Regex.IsMatch(s, @"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", RegexOptions.IgnoreCase)) s = "_" + s;
+            return s;
+        }
+        static string ReadEmbeddedLua(string name)
+        {
+            using (var stream = typeof(Skin).Assembly.GetManifestResourceStream(name))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+                return reader.ReadToEnd();
+        }
+        static string ResolveSourcePath(string input)
+        {
+            string full = Path.GetFullPath(input);
+            string fname = Path.GetFileName(full);
+            if (File.Exists(full) && (fname.Equals("skin.ini", StringComparison.OrdinalIgnoreCase) ||
+                fname.Equals("info.asm", StringComparison.OrdinalIgnoreCase)))
+                return Path.GetDirectoryName(full);
+            return full;
+        }
+
+        public static Conversion.Result Adjust(string input, string output, Action<string> log,
+            double targetCutPx, double aspect = 16d / 9, string stockPath = null, OsuSimOptions osuSim = null)
+        {
+            double cut = Clamp(targetCutPx, 0, 300);
+            var format = Conversion.DetectFormat(input);
+            switch (format)
+            {
+                case SkinFormat.OsuMania: return AdjustOsu(input, output, log, cut);
+                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, cut, osuSim);
+                default:
+                    throw new InvalidDataException("Malody 4.x（4.3.7）引擎底层不支持无副作用的固定像素面尾缩短（裁剪拉伸会导致半空出现与变形，固定面尾黑遮罩会在高密短面条下遮挡面头与下方音符）；同版本投机取巧调整仅支持 osu!mania（.osk）与 Malody V（.msp）。如需在 Malody 中使用投机取巧，请选择「转为 Malody V」。");
+            }
+        }
+
+        // =========================================================================
+        // 1. osu!mania -> osu!mania (.osk)
+        // =========================================================================
+        static Conversion.Result AdjustOsu(string input, string output, Action<string> log, double targetCut)
+        {
+            string sourcePath = ResolveSourcePath(input);
+            string outDir = Path.GetFullPath(output);
+            Directory.CreateDirectory(outDir);
+            string fallbackName = Directory.Exists(sourcePath)
+                ? Path.GetFileName(sourcePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                : Path.GetFileNameWithoutExtension(sourcePath);
+
+            var result = new Conversion.Result();
+            using (var archive = new Archive(sourcePath, null, utf8Names: true))
+            {
+                var osu = new OsuSkin(archive, fallbackName);
+                if (osu.Mania.Count == 0)
+                    throw new InvalidDataException("未在 osu! 皮肤中找到可用的 mania 键数配置或素材。");
+
+                string rootPrefix = osu.RootDir.Length == 0 ? "" : osu.RootDir + "/";
+                string iniArchivePath = OsuSkin.FindSkinIni(archive);
+                string iniText = iniArchivePath != null ? archive.Text(iniArchivePath) : "";
+
+                var overrides = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                var sectionUpdates = new Dictionary<int, Dictionary<string, string>>();
+                var warnings = new List<string>();
+                var percyMetaCache = new Dictionary<string, Tuple<int, int, int, int>>(StringComparer.OrdinalIgnoreCase);
+                var shiftedPngCache = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                double maxDetectedCut = 0;
+                bool anyTailPreserved = false;
+                bool needBlank = false;
+
+                foreach (var kv in osu.Mania)
+                {
+                    int k = kv.Key;
+                    var m = kv.Value;
+                    var secMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    bool anyChangedInSec = false;
+                    bool secStyle1 = false;
+
+                    for (int i = 0; i < k; i++)
+                    {
+                        string sym = m.FallbackSymbol(i);
+                        double laneW720 = Math.Max(4.0, m.ColumnWidth[i] * 1.5);
+                        var bodyAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "L"), "mania-note" + sym + "L", allowAnim: true, allowUltraTall: true);
+                        var bodySp = bodyAnim.First;
+                        if (bodySp == null || string.IsNullOrEmpty(bodySp.SourcePath)) continue;
+
+                        byte[] rawBodyBytes = archive.Read(bodySp.SourcePath);
+                        bool isUltraTallPercy = false;
+                        double laneDetected = 0;
+                        int rawW = bodySp.RawWidth > 0 ? bodySp.RawWidth : bodySp.PixelWidth;
+                        int rawH = 0, topOpaque = 0, botOpaque = -1;
+
+                        if (!percyMetaCache.TryGetValue(bodySp.SourcePath, out var metaInfo))
+                        {
+                            using (var ms = new MemoryStream(rawBodyBytes))
+                            using (var rawBmp = new Bitmap(ms))
+                            using (var argb = OsuSkin.CloneArgb(rawBmp))
+                            {
+                                int w0 = argb.Width, h0 = argb.Height, t0 = -1, b0 = -1;
+                                if (h0 >= 2048) ScanVerticalBounds(argb, out t0, out b0);
+                                metaInfo = Tuple.Create(w0, h0, t0, b0);
+                                percyMetaCache[bodySp.SourcePath] = metaInfo;
+                            }
+                        }
+                        rawW = metaInfo.Item1; rawH = metaInfo.Item2; topOpaque = metaInfo.Item3; botOpaque = metaInfo.Item4;
+                        if (rawH >= 2048 && topOpaque >= 0 && botOpaque >= topOpaque)
+                        {
+                            isUltraTallPercy = true;
+                            laneDetected = topOpaque * (laneW720 / Math.Max(1.0, rawW));
+                            if (laneDetected > maxDetectedCut) maxDetectedCut = laneDetected;
+                        }
+
+                        var tapAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i), "mania-note" + sym, allowAnim: true);
+                        var headAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "H"), "mania-note" + sym + "H", allowAnim: true);
+                        var tailAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "T"), "mania-note" + sym + "T", allowAnim: true);
+                        OsuSprite tapSp = tapAnim.First;
+                        OsuSprite headSp = headAnim.IsEmpty && !headAnim.ExplicitMissing ? tapSp : headAnim.First;
+                        OsuSprite tailSp = tailAnim.IsEmpty && !tailAnim.ExplicitMissing ? (headSp ?? tapSp) : tailAnim.First;
+                        bool tailVisible = tailSp != null && !tailAnim.ExplicitMissing && !tailSp.IsTransparent;
+
+                        byte[] tailCapBytes = null;
+                        double capH720 = 0;
+                        if (tailVisible && !isUltraTallPercy)
+                        {
+                            bool flipTail = m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "T", true) ==
+                                            m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "L", true);
+                            tailCapBytes = flipTail ? OsuSkin.FlipVerticalPng(tailSp.PngBytes) : tailSp.PngBytes;
+                            capH720 = Clamp(m.EffectiveNoteHeightRefWidth * 1.5 * (tailSp.PixelHeight / (double)Math.Max(1, tailSp.PixelWidth)), 4, 360);
+                        }
+
+                        if (isUltraTallPercy)
+                        {
+                            // Losslessly re-shift existing ultra-tall Percy LN (keeps baked fade/cap/border intact!)
+                            string cacheKey = bodySp.SourcePath + "|" + Math.Round(laneW720, 2).ToString(CultureInfo.InvariantCulture);
+                            if (!shiftedPngCache.TryGetValue(cacheKey, out var shifted))
+                            {
+                                shifted = ReshiftOsuPercyPng(rawBodyBytes, topOpaque, botOpaque, targetCut, laneW720);
+                                shiftedPngCache[cacheKey] = shifted;
+                            }
+                            string relBase = "kb_lncut/" + k + "k/note" + i + "L";
+                            overrides[relBase + ".png"] = shifted;
+                            secMap["NoteImage" + i + "L"] = relBase;
+                            if (tailVisible && targetCut > 0.5)
+                            {
+                                secMap["NoteImage" + i + "T"] = "_blank";
+                                needBlank = true;
+                            }
+                            anyChangedInSec = true;
+                            secStyle1 = true;
+                            anyTailPreserved = true;
+                        }
+                        else if (targetCut > 0.5)
+                        {
+                            bool tiledSrc = m.EffectiveNoteBodyStyle(osu.Version) != 0;
+                            byte[] percyPng = MalodyToOsu.BuildOsuPercyBodyPng(rawBodyBytes, tailCapBytes, targetCut, laneW720, capH720, tiledSrc);
+                            string relBase = "kb_lncut/" + k + "k/note" + i + "L";
+                            overrides[relBase + ".png"] = percyPng;
+                            secMap["NoteImage" + i + "L"] = relBase;
+                            secMap["NoteImage" + i + "T"] = "_blank";
+                            needBlank = true;
+                            anyChangedInSec = true;
+                            secStyle1 = true;
+                            if (tailCapBytes != null) anyTailPreserved = true;
+                        }
+                    }
+
+                    if (anyChangedInSec)
+                    {
+                        if (secStyle1) secMap["NoteBodyStyle"] = "1";
+                        sectionUpdates[k] = secMap;
+                    }
+                }
+
+                if (needBlank) overrides["_blank.png"] = OsuSkin.MakeTransparentPng();
+
+                string newTitle = ApplyLnSuffix(osu.Name, targetCut);
+                string patchedIni = PatchOsuSkinIni(iniText, newTitle, osu.Author, sectionUpdates);
+                overrides["skin.ini"] = Utf8.GetBytes(patchedIni);
+
+                string stem = CleanFileName(newTitle, CleanFileName(fallbackName, "OsuSkin") + " (LN-" + Num(targetCut) + "px)");
+                string tmp = Path.Combine(outDir, ".keyskin-lncut-osu-" + Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+                    {
+                        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string rawName in archive.Names)
+                        {
+                            if (rootPrefix.Length > 0 && !rawName.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                            string rel = rawName.Substring(rootPrefix.Length);
+                            if (rel.Length == 0 || !written.Add(rel)) continue;
+                            if (overrides.TryGetValue(rel, out var rep))
+                            {
+                                var lvl = rel.EndsWith(".ini", StringComparison.OrdinalIgnoreCase) ? CompressionLevel.Optimal : CompressionLevel.NoCompression;
+                                Conversion.Write(zip, rel, rep, lvl);
+                            }
+                            else
+                            {
+                                using (var dst = zip.CreateEntry(rel, CompressionLevel.NoCompression).Open())
+                                    archive.CopyTo(rawName, dst);
+                            }
+                        }
+                        foreach (var kv in overrides)
+                        {
+                            if (!written.Add(kv.Key)) continue;
+                            var lvl = kv.Key.EndsWith(".ini", StringComparison.OrdinalIgnoreCase) ? CompressionLevel.Optimal : CompressionLevel.NoCompression;
+                            Conversion.Write(zip, kv.Key, kv.Value, lvl);
+                        }
+                    }
+
+                    // Self-verify generated .osk
+                    using (var chk = new Archive(tmp, null, utf8Names: true))
+                    {
+                        var parsed = new OsuSkin(chk, stem);
+                        foreach (int k in sectionUpdates.Keys)
+                            if (!parsed.Mania.ContainsKey(k))
+                                throw new InvalidDataException("调整后的 .osk 缺少 " + k + "K 段落校验失败。");
+                    }
+
+                    string target = Conversion.Commit(tmp, outDir, stem, ".osk");
+                    result.Files.Add(target);
+                    log(Program.InputName(sourcePath) + "   ·   osu!mania 同版本投机取巧调整   ·   " + string.Join(" / ", osu.Mania.Keys.Select(k => k + "K")));
+                    if (maxDetectedCut > 0.5)
+                        log("     · 检测到原皮肤自带投机取巧（约 " + Num(maxDetectedCut) + " px），已按绝对值调整为 " + Num(targetCut) + " px（未叠加）。");
+                    else if (targetCut > 0.5)
+                        log("     · 已生成 Percy LN（精确缩短面尾 " + Num(targetCut) + " px" + (anyTailPreserved ? "，已保留面尾形状" : "") + "）。");
+                    else
+                        log("     · 原皮肤无投机取巧，保持 0 px 无缩短。");
+                    foreach (var w in warnings) log("     · " + w);
+                    log("  已生成  " + Path.GetFileName(target));
+                    return result;
+                }
+                finally { if (File.Exists(tmp)) File.Delete(tmp); }
+            }
+        }
+
+        static void ScanVerticalBounds(Bitmap bmp, out int topOpaque, out int botOpaque)
+        {
+            int w = bmp.Width, h = bmp.Height;
+            topOpaque = -1; botOpaque = -1;
+            var data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                byte[] row = new byte[w * 4];
+                int exactLimit = Math.Min(h, 4096);
+                for (int y = 0; y < exactLimit; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                    for (int i = 3; i < row.Length; i += 4)
+                        if (row[i] > 4) { topOpaque = y; break; }
+                    if (topOpaque >= 0) break;
+                }
+                int step = Math.Max(1, h / 500);
+                if (topOpaque < 0)
+                {
+                    for (int y = exactLimit; y < h; y += step)
+                    {
+                        Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                        for (int i = 3; i < row.Length; i += 4)
+                            if (row[i] > 4) { topOpaque = y; break; }
+                        if (topOpaque >= 0) break;
+                    }
+                    if (topOpaque >= 0)
+                    {
+                        for (int y = Math.Max(exactLimit, topOpaque - step); y < topOpaque; y++)
+                        {
+                            Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                            for (int i = 3; i < row.Length; i += 4)
+                                if (row[i] > 4) { topOpaque = y; break; }
+                            if (topOpaque >= 0 && topOpaque == y) break;
+                        }
+                    }
+                }
+                if (topOpaque < 0) return;
+
+                for (int y = h - 1; y >= topOpaque; y -= step)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                    for (int i = 3; i < row.Length; i += 4)
+                        if (row[i] > 4) { botOpaque = y; break; }
+                    if (botOpaque >= 0) break;
+                }
+                if (botOpaque < topOpaque) botOpaque = topOpaque;
+                for (int y = Math.Min(h - 1, botOpaque + step); y > botOpaque; y--)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                    for (int i = 3; i < row.Length; i += 4)
+                        if (row[i] > 4) { botOpaque = y; break; }
+                    if (botOpaque == y) break;
+                }
+            }
+            finally { bmp.UnlockBits(data); }
+        }
+
+        // Re-shift an already ultra-tall Percy LN body without losing baked tail cap / color fade.
+        static byte[] ReshiftOsuPercyPng(byte[] rawBodyBytes, int topOpaque, int botOpaque, double targetCut720, double laneW720)
+        {
+            using (var ms = new MemoryStream(rawBodyBytes))
+            using (var raw = new Bitmap(ms))
+            using (var src = OsuSkin.CloneArgb(raw))
+            {
+                int srcW = src.Width, srcH = src.Height;
+                int outW = srcW <= 256 ? srcW : 128;
+                double scale = outW / (double)Math.Max(1, srcW);
+                double pxPer720 = outW / Math.Max(1.0, laneW720);
+                int newTopGap = targetCut720 > 0.5 ? (int)Clamp(Math.Round(targetCut720 * pxPer720), 1, 2500) : 0;
+                int outH = Math.Min(16000, Math.Max(10000, newTopGap + 8000));
+
+                int opaqueH = Math.Max(1, botOpaque - topOpaque + 1);
+                using (var dst = new Bitmap(outW, outH, PixelFormat.Format32bppArgb))
+                {
+                    if (outW == srcW)
+                    {
+                        // Fast 1:1 row copy preserving every exact pixel of baked cap & fade
+                        var sData = src.LockBits(new Rectangle(0, 0, srcW, srcH), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                        var dData = dst.LockBits(new Rectangle(0, 0, outW, outH), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        try
+                        {
+                            byte[] zeroRow = new byte[outW * 4];
+                            for (int y = 0; y < newTopGap && y < outH; y++)
+                                Marshal.Copy(zeroRow, 0, IntPtr.Add(dData.Scan0, y * dData.Stride), zeroRow.Length);
+
+                            byte[] row = new byte[outW * 4];
+                            int copyH = Math.Min(opaqueH, outH - newTopGap);
+                            for (int dy = 0; dy < copyH; dy++)
+                            {
+                                Marshal.Copy(IntPtr.Add(sData.Scan0, (topOpaque + dy) * sData.Stride), row, 0, row.Length);
+                                Marshal.Copy(row, 0, IntPtr.Add(dData.Scan0, (newTopGap + dy) * dData.Stride), row.Length);
+                            }
+                            // If source opaque region was shorter than outH - newTopGap, extend bottom strip seamlessly
+                            if (newTopGap + copyH < outH)
+                            {
+                                int extRow = Math.Max(topOpaque, botOpaque - 4);
+                                Marshal.Copy(IntPtr.Add(sData.Scan0, extRow * sData.Stride), row, 0, row.Length);
+                                for (int y = newTopGap + copyH; y < outH; y++)
+                                    Marshal.Copy(row, 0, IntPtr.Add(dData.Scan0, y * dData.Stride), row.Length);
+                            }
+                        }
+                        finally { src.UnlockBits(sData); dst.UnlockBits(dData); }
+                    }
+                    else
+                    {
+                        int scaledH = Math.Max(1, (int)Math.Round(opaqueH * scale));
+                        int drawH = Math.Min(scaledH, outH - newTopGap);
+                        int srcCropH = Math.Min(opaqueH, (int)Math.Ceiling(drawH / scale));
+                        using (var g = Graphics.FromImage(dst))
+                        {
+                            g.Clear(Color.Transparent);
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(src, new Rectangle(0, newTopGap, outW, drawH),
+                                new Rectangle(0, topOpaque, srcW, srcCropH), GraphicsUnit.Pixel);
+                            if (newTopGap + drawH < outH)
+                            {
+                                int tailBand = Math.Min(8, srcCropH);
+                                g.DrawImage(src, new Rectangle(0, newTopGap + drawH, outW, outH - (newTopGap + drawH)),
+                                    new Rectangle(0, Math.Max(topOpaque, topOpaque + srcCropH - tailBand), srcW, tailBand), GraphicsUnit.Pixel);
+                            }
+                        }
+                    }
+                    return Images.Encode(dst);
+                }
+            }
+        }
+
+        static string PatchOsuSkinIni(string iniText, string newName, string author, Dictionary<int, Dictionary<string, string>> sectionUpdates)
+        {
+            if (string.IsNullOrWhiteSpace(iniText))
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("[General]");
+                sb.AppendLine("Name: " + newName);
+                sb.AppendLine("Author: " + (string.IsNullOrWhiteSpace(author) ? "Unknown" : author));
+                sb.AppendLine("Version: 2.7");
+                sb.AppendLine();
+                foreach (var kv in sectionUpdates.OrderBy(x => x.Key))
+                {
+                    sb.AppendLine("[Mania]");
+                    sb.AppendLine("Keys: " + kv.Key);
+                    foreach (var p in kv.Value) sb.AppendLine(p.Key + ": " + p.Value);
+                    sb.AppendLine();
+                }
+                return sb.ToString();
+            }
+
+            string nl = iniText.Contains("\r\n") ? "\r\n" : "\n";
+            var lines = Regex.Split(iniText, @"\r\n?|\n").ToList();
+            var output = new List<string>(lines.Count + 64);
+            var touchedKeys = new HashSet<int>();
+            bool hasGeneralName = false;
+            int generalHeaderIdx = -1;
+
+            int i = 0;
+            while (i < lines.Count)
+            {
+                string trimmed = lines[i].Trim();
+                if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                {
+                    string secName = trimmed.Substring(1, trimmed.Length - 2).Trim();
+                    int blockStart = i;
+                    int blockEnd = i + 1;
+                    while (blockEnd < lines.Count)
+                    {
+                        string nt = lines[blockEnd].Trim();
+                        if (nt.StartsWith("[") && nt.EndsWith("]")) break;
+                        blockEnd++;
+                    }
+
+                    if (secName.Equals("General", StringComparison.OrdinalIgnoreCase))
+                    {
+                        generalHeaderIdx = output.Count;
+                        output.Add(lines[blockStart]);
+                        for (int j = blockStart + 1; j < blockEnd; j++)
+                        {
+                            string l = lines[j];
+                            if (Regex.IsMatch(l, @"^\s*Name\s*:", RegexOptions.IgnoreCase))
+                            {
+                                output.Add("Name: " + newName);
+                                hasGeneralName = true;
+                            }
+                            else output.Add(l);
+                        }
+                        if (!hasGeneralName) { output.Insert(generalHeaderIdx + 1, "Name: " + newName); hasGeneralName = true; }
+                    }
+                    else if (secName.Equals("Mania", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int keys = -1;
+                        for (int j = blockStart + 1; j < blockEnd; j++)
+                        {
+                            var km = Regex.Match(lines[j], @"^\s*Keys\s*:\s*(\d+)", RegexOptions.IgnoreCase);
+                            if (km.Success && int.TryParse(km.Groups[1].Value, out int kv)) { keys = kv; break; }
+                        }
+                        if (keys > 0 && sectionUpdates.TryGetValue(keys, out var patch))
+                        {
+                            touchedKeys.Add(keys);
+                            var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            output.Add(lines[blockStart]);
+                            for (int j = blockStart + 1; j < blockEnd; j++)
+                            {
+                                string l = lines[j];
+                                var kvMatch = Regex.Match(l, @"^\s*([A-Za-z0-9_]+)\s*:");
+                                if (kvMatch.Success)
+                                {
+                                    string key = kvMatch.Groups[1].Value;
+                                    // Drop per-column NoteBodyStyle{i} when overriding NoteBodyStyle: 1
+                                    if (patch.ContainsKey("NoteBodyStyle") && Regex.IsMatch(key, @"^NoteBodyStyle\d+$", RegexOptions.IgnoreCase))
+                                        continue;
+                                    if (patch.TryGetValue(key, out string newVal))
+                                    {
+                                        if (emitted.Add(key)) output.Add(key + ": " + newVal);
+                                        continue;
+                                    }
+                                }
+                                output.Add(l);
+                            }
+                            // Insert any missing keys before trailing blank lines of this section
+                            int insertPos = output.Count;
+                            while (insertPos > 0 && string.IsNullOrWhiteSpace(output[insertPos - 1])) insertPos--;
+                            var missing = patch.Where(kv => !emitted.Contains(kv.Key)).Select(kv => kv.Key + ": " + kv.Value).ToList();
+                            output.InsertRange(insertPos, missing);
+                        }
+                        else
+                        {
+                            for (int j = blockStart; j < blockEnd; j++) output.Add(lines[j]);
+                        }
+                    }
+                    else
+                    {
+                        for (int j = blockStart; j < blockEnd; j++) output.Add(lines[j]);
+                    }
+                    i = blockEnd;
+                }
+                else
+                {
+                    output.Add(lines[i]);
+                    i++;
+                }
+            }
+
+            if (!hasGeneralName)
+            {
+                output.Insert(0, "[General]");
+                output.Insert(1, "Name: " + newName);
+                output.Insert(2, "");
+            }
+            foreach (var kv in sectionUpdates.OrderBy(x => x.Key))
+            {
+                if (touchedKeys.Contains(kv.Key)) continue;
+                output.Add("");
+                output.Add("[Mania]");
+                output.Add("Keys: " + kv.Key);
+                foreach (var p in kv.Value) output.Add(p.Key + ": " + p.Value);
+            }
+            return string.Join(nl, output);
+        }
+
+        // =========================================================================
+        // 2. Malody V -> Malody V (.msp)
+        // =========================================================================
+        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double targetCut, OsuSimOptions osuSim = null)
+        {
+            string sourcePath = ResolveSourcePath(input);
+            string outDir = Path.GetFullPath(output);
+            Directory.CreateDirectory(outDir);
+            string fallbackName = Directory.Exists(sourcePath)
+                ? Path.GetFileName(sourcePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                : Path.GetFileNameWithoutExtension(sourcePath);
+
+            bool osuSimOn = osuSim != null && osuSim.Enabled;
+            var result = new Conversion.Result();
+            using (var archive = new Archive(sourcePath, null, utf8Names: true))
+            {
+                string asmPath = archive.Names
+                    .Where(n => Path.GetFileName(n).Equals("info.asm", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(n => n.Count(c => c == '/'))
+                    .FirstOrDefault();
+                if (asmPath == null) throw new InvalidDataException("缺少 Malody V 的 info.asm 文件。");
+
+                string rootDir = Archive.Dir(asmPath);
+                string rootPrefix = rootDir.Length == 0 ? "" : rootDir + "/";
+                byte[] asmBytes = archive.Read(asmPath, 16 << 20);
+                var skin = new VMsg(asmBytes);
+                var meta = skin.M(1);
+                if (meta.I(5) != 0 || meta.Has(8) || meta.Has(9))
+                    throw new InvalidDataException("仅支持 Key 模式的 Malody V 皮肤（当前模式编号：" + meta.I(5) + "）。");
+
+                int keys = meta.M(7).I(4);
+                string oldTitle = meta.S(1);
+                if (string.IsNullOrWhiteSpace(oldTitle)) oldTitle = fallbackName;
+                string newTitle = ApplyLnSuffix(oldTitle, targetCut, osuSimOn);
+                string creator = meta.S(3);
+                if (string.IsNullOrWhiteSpace(creator)) creator = "KeyBridge";
+
+                string existingScriptRel = meta.S(23);
+                string existingScriptArchive = !string.IsNullOrEmpty(existingScriptRel)
+                    ? Archive.Resolve(rootDir, existingScriptRel) : null;
+                string existingLua = (existingScriptArchive != null && archive.HasOwn(existingScriptArchive))
+                    ? archive.Text(existingScriptArchive) : "";
+
+                double detectedCut = 0;
+                var cutMatch = Regex.Match(existingLua, @"(?m)^([ \t]*local[ \t]+lnCutPx[ \t]*=[ \t]*)([0-9]+(?:\.[0-9]+)?)([ \t]*)\r?$");
+                if (cutMatch.Success && double.TryParse(cutMatch.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double sc))
+                    detectedCut = Clamp(sc, 0, 300);
+
+                bool isLegacyBridgeWithoutLnCut = existingLua.Contains("local legacyBodies =") && !cutMatch.Success;
+                if (isLegacyBridgeWithoutLnCut)
+                    throw new InvalidDataException("检测到旧版（v1.5.x 及以前）转换生成的 Malody V 皮肤，不含 lnCutPx 参数；请使用原 4.x / osu! 皮肤重新转换。");
+
+                string finalScriptRel = !string.IsNullOrEmpty(existingScriptRel) ? existingScriptRel : Skin.ScriptName;
+                string baseLua = StripBlock(existingLua, OsuSim.LuaMarkerBegin, OsuSim.LuaMarkerEnd);
+                string finalLua;
+                bool enableScript = targetCut > 0.5 || osuSimOn || !string.IsNullOrEmpty(existingScriptRel);
+
+                if (cutMatch.Success)
+                {
+                    finalLua = Regex.Replace(baseLua,
+                        @"(?m)^([ \t]*local[ \t]+lnCutPx[ \t]*=[ \t]*)[0-9]+(?:\.[0-9]+)?([ \t]*)\r?$",
+                        "${1}" + targetCut.ToString("0.##", CultureInfo.InvariantCulture) + "${2}");
+                }
+                else if (targetCut > 0.5 || osuSimOn)
+                {
+                    // Include UnityListeners + LnCutStandalone when targetCut>0 or osuSimOn (provides cameraListener for 6-tier judge swap & live in-game LN cut var!)
+                    string cleanOrig = StripBlock(baseLua, StandaloneMarkerBegin, StandaloneMarkerEnd).TrimEnd();
+                    string block = BuildStandaloneVLua(targetCut);
+                    finalLua = cleanOrig.Length > 0 ? (cleanOrig + "\n\n" + block) : block;
+                }
+                else
+                {
+                    finalLua = StripBlock(baseLua, StandaloneMarkerBegin, StandaloneMarkerEnd);
+                }
+
+                List<Module> extraMods = null;
+                Dictionary<string, byte[]> extraAssets = null;
+                if (osuSimOn)
+                {
+                    extraAssets = OsuSim.BuildDefaultJudge6Assets();
+                    var judgeFiles = new[] { "kb_osu_j1.png", "kb_osu_j2.png", "kb_osu_j3.png", "kb_osu_j4.png", "kb_osu_j5.png", "kb_osu_j6.png" };
+                    extraMods = OsuSim.BuildModules(osuSim, targetCut, judgeFiles);
+                    string simBlock = OsuSim.BuildLuaBlock();
+                    // Insert OsuSim BEFORE SceneCleanup (or StandaloneBlock which ends with SceneCleanup)
+                    // so SceneCleanup always wraps OsuSim's OnFinish and unsubscribes Camera.onPreCull on exit!
+                    const string cleanupAnchor = "-- Ordinary Key skips the skin OnFinish binding.";
+                    int anchorIdx = finalLua.IndexOf(StandaloneMarkerBegin, StringComparison.Ordinal);
+                    if (anchorIdx < 0) anchorIdx = finalLua.IndexOf(cleanupAnchor, StringComparison.Ordinal);
+                    if (anchorIdx >= 0)
+                    {
+                        string before = finalLua.Substring(0, anchorIdx).TrimEnd();
+                        string after = finalLua.Substring(anchorIdx);
+                        finalLua = before.Length > 0 ? (before + "\n\n" + simBlock + "\n" + after) : (simBlock + "\n" + after);
+                    }
+                    else
+                    {
+                        finalLua = finalLua.TrimEnd().Length > 0 ? (finalLua.TrimEnd() + "\n\n" + simBlock) : simBlock;
+                    }
+                }
+
+                int existingFeature = meta.I(25, 1);
+                int newFeature = enableScript ? (existingFeature | 2) : existingFeature;
+                if (osuSimOn) newFeature |= 6;
+                byte[] patchedAsm = PatchInfoAsm(asmBytes, newTitle, enableScript ? finalScriptRel : null, newFeature, extraMods, creator);
+
+                // Self-verify patched protobuf
+                var verifyMsg = new VMsg(patchedAsm);
+                if (verifyMsg.M(1).S(1) != newTitle)
+                    throw new InvalidDataException("修补 info.asm 标题校验失败。");
+
+                var overrides = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                overrides["info.asm"] = patchedAsm;
+                if (enableScript) overrides[finalScriptRel.Replace('\\', '/').TrimStart('/')] = Utf8.GetBytes(finalLua);
+                if (extraAssets != null)
+                    foreach (var kv in extraAssets) overrides[kv.Key] = kv.Value;
+
+                string jsonArchive = Archive.Resolve(rootDir, "info.json");
+                if (archive.HasOwn(jsonArchive))
+                {
+                    try
+                    {
+                        var ser = new JavaScriptSerializer();
+                        var dict = ser.Deserialize<Dictionary<string, object>>(archive.Text(jsonArchive)) ?? new Dictionary<string, object>();
+                        dict["title"] = newTitle;
+                        dict["feature"] = newFeature;
+                        overrides["info.json"] = Utf8.GetBytes(ser.Serialize(dict));
+                    }
+                    catch { }
+                }
+
+                string stem = CleanFileName(newTitle, CleanFileName(fallbackName, "MalodyVSkin") + " (LN-" + Num(targetCut) + "px)");
+                string tmp = Path.Combine(outDir, ".keyskin-lncut-v-" + Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+                    {
+                        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string rawName in archive.Names)
+                        {
+                            if (rootPrefix.Length > 0 && !rawName.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                            string rel = rawName.Substring(rootPrefix.Length);
+                            if (rel.Length == 0 || !written.Add(rel)) continue;
+                            if (overrides.TryGetValue(rel, out var rep))
+                                Conversion.Write(zip, rel, rep, rel.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) || rel.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? CompressionLevel.Optimal : CompressionLevel.NoCompression);
+                            else
+                            {
+                                using (var dst = zip.CreateEntry(rel, CompressionLevel.NoCompression).Open())
+                                    archive.CopyTo(rawName, dst);
+                            }
+                        }
+                        foreach (var kv in overrides)
+                        {
+                            if (!written.Add(kv.Key)) continue;
+                            Conversion.Write(zip, kv.Key, kv.Value, kv.Key.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) || kv.Key.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? CompressionLevel.Optimal : CompressionLevel.NoCompression);
+                        }
+                    }
+
+                    string target = Conversion.Commit(tmp, outDir, stem, ".msp");
+                    result.Files.Add(target);
+                    log(Program.InputName(sourcePath) + "   ·   Malody V 同版本投机取巧调整" + (keys > 0 ? "   ·   " + keys + "K" : ""));
+                    if (detectedCut > 0.5)
+                        log("     · 检测到原皮肤已设投机取巧（" + Num(detectedCut) + " px），已按绝对值更新为 " + Num(targetCut) + " px（未叠加）。");
+                    else if (targetCut > 0.5)
+                        log("     · 已注入轻量非侵入式面尾缩短模块（精确缩短 " + Num(targetCut) + " px，保留原面尾形状且不影响判定与帧数）。");
+                    else
+                        log("     · 面尾缩短已设为 0 px（无缩短）。");
+                    if (osuSimOn)
+                        log("     · 已注入 Malody V 实时 osu! 模拟（" + osuSim.SummaryText() + "，自动识别 Turbo 尾判并已写入游戏内皮肤变量）。");
+                    log("  已生成  " + Path.GetFileName(target));
+                    return result;
+                }
+                finally { if (File.Exists(tmp)) File.Delete(tmp); }
+            }
+        }
+
+        static string BuildStandaloneVLua(double cutPx)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine(StandaloneMarkerBegin);
+            sb.AppendLine("do");
+            sb.AppendLine(ReadEmbeddedLua("UnityListeners.lua"));
+            sb.AppendLine(ReadEmbeddedLua("LnCutStandalone.lua")
+                .Replace("LN_CUT_PX", cutPx.ToString("0.##", CultureInfo.InvariantCulture)));
+            sb.AppendLine(ReadEmbeddedLua("SceneCleanup.lua"));
+            sb.AppendLine("end");
+            sb.AppendLine(StandaloneMarkerEnd);
+            return sb.ToString();
+        }
+
+        static string StripBlock(string text, string beginMarker, string endMarker)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            int start = text.IndexOf(beginMarker, StringComparison.Ordinal);
+            if (start < 0) return text;
+            int end = text.IndexOf(endMarker, start, StringComparison.Ordinal);
+            if (end < 0) return text.Substring(0, start);
+            int after = end + endMarker.Length;
+            while (after < text.Length && (text[after] == '\r' || text[after] == '\n')) after++;
+            return text.Substring(0, start) + text.Substring(after);
+        }
+
+        // Non-destructively patch Meta (field 1) and optionally replace/append KeyBridge OsuSim modules (field 3).
+        static byte[] PatchInfoAsm(byte[] asmBytes, string newTitle, string scriptName, int newFeature, List<Module> extraModules = null, string creator = "KeyBridge")
+        {
+            var topFields = ReadProtoRawFields(asmBytes, 0, asmBytes.Length);
+            bool stripManaged = extraModules != null;
+            using (var ms = new MemoryStream())
+            {
+                bool patchedMeta = false;
+                int existingModules = 0;
+                foreach (var f in topFields)
+                {
+                    if (f.Id == 1 && f.Wire == 2 && !patchedMeta)
+                    {
+                        patchedMeta = true;
+                        byte[] newMeta = PatchMetaMessage(asmBytes, f.PayloadOffset, f.PayloadLength, newTitle, scriptName, newFeature);
+                        WriteVarint(ms, (1UL << 3) | 2UL);
+                        WriteVarint(ms, (ulong)newMeta.Length);
+                        ms.Write(newMeta, 0, newMeta.Length);
+                    }
+                    else if (f.Id == 3 && f.Wire == 2)
+                    {
+                        if (stripManaged && OsuSim.IsManagedRawModule(asmBytes, f.PayloadOffset, f.PayloadLength))
+                            continue;
+                        existingModules++;
+                        ms.Write(asmBytes, f.RawStart, f.RawLength);
+                    }
+                    else
+                    {
+                        ms.Write(asmBytes, f.RawStart, f.RawLength);
+                    }
+                }
+                if (!patchedMeta) throw new InvalidDataException("info.asm 缺少 SkinMeta (field 1)。");
+                if (extraModules != null && extraModules.Count > 0)
+                {
+                    int order = existingModules + 50;
+                    int idBase = 1765000000;
+                    for (int i = 0; i < extraModules.Count; i++)
+                    {
+                        byte[] payload = extraModules[i].Write(order + i, idBase + i, creator).ToArray();
+                        WriteVarint(ms, (3UL << 3) | 2UL);
+                        WriteVarint(ms, (ulong)payload.Length);
+                        ms.Write(payload, 0, payload.Length);
+                    }
+                }
+                return ms.ToArray();
+            }
+        }
+
+        static byte[] PatchMetaMessage(byte[] buf, int offset, int length, string newTitle, string scriptName, int newFeature)
+        {
+            var fields = ReadProtoRawFields(buf, offset, length);
+            using (var ms = new MemoryStream())
+            {
+                foreach (var f in fields)
+                {
+                    if (f.Id == 1 || f.Id == 23 || f.Id == 25) continue;
+                    ms.Write(buf, f.RawStart, f.RawLength);
+                }
+                WriteStringField(ms, 1, newTitle);
+                if (!string.IsNullOrEmpty(scriptName)) WriteStringField(ms, 23, scriptName);
+                if (newFeature != 0)
+                {
+                    WriteVarint(ms, (25UL << 3) | 0UL);
+                    WriteVarint(ms, unchecked((ulong)(long)newFeature));
+                }
+                return ms.ToArray();
+            }
+        }
+
+        struct RawProtoField { public int Id, Wire, RawStart, RawLength, PayloadOffset, PayloadLength; }
+
+        static List<RawProtoField> ReadProtoRawFields(byte[] buf, int start, int length)
+        {
+            var list = new List<RawProtoField>();
+            int pos = start, end = start + length;
+            while (pos < end)
+            {
+                int rawStart = pos;
+                ulong tag = ReadVarint(buf, ref pos, end);
+                int id = (int)(tag >> 3);
+                int wire = (int)(tag & 7);
+                int pOff = pos, pLen = 0;
+                switch (wire)
+                {
+                    case 0: ReadVarint(buf, ref pos, end); pLen = pos - pOff; break;
+                    case 1: pLen = 8; pos += 8; break;
+                    case 2:
+                        ulong sz = ReadVarint(buf, ref pos, end);
+                        pOff = pos; pLen = (int)sz; pos += pLen; break;
+                    case 5: pLen = 4; pos += 4; break;
+                    default: throw new InvalidDataException("info.asm Protobuf 线型无效。");
+                }
+                if (pos > end) throw new InvalidDataException("info.asm Protobuf 数据越界。");
+                list.Add(new RawProtoField { Id = id, Wire = wire, RawStart = rawStart, RawLength = pos - rawStart, PayloadOffset = pOff, PayloadLength = pLen });
+            }
+            return list;
+        }
+
+        static ulong ReadVarint(byte[] buf, ref int pos, int end)
+        {
+            ulong res = 0;
+            for (int shift = 0; shift < 64; shift += 7)
+            {
+                if (pos >= end) throw new InvalidDataException("info.asm Varint 截断。");
+                byte b = buf[pos++];
+                res |= (ulong)(b & 127) << shift;
+                if (b < 128) return res;
+            }
+            throw new InvalidDataException("info.asm Varint 溢出。");
+        }
+
+        static void WriteVarint(Stream s, ulong v)
+        {
+            while (v >= 128) { s.WriteByte((byte)((v & 127) | 128)); v >>= 7; }
+            s.WriteByte((byte)v);
+        }
+
+        static void WriteStringField(Stream s, int fieldId, string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            byte[] b = Utf8.GetBytes(text);
+            WriteVarint(s, ((ulong)fieldId << 3) | 2UL);
+            WriteVarint(s, (ulong)b.Length);
+            s.Write(b, 0, b.Length);
+        }
+    }
+}

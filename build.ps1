@@ -1,0 +1,21 @@
+$ErrorActionPreference = 'Stop'
+$projectPath = $PSScriptRoot
+$frameworkRef = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2'
+if (-not (Test-Path -LiteralPath $frameworkRef)) {
+    $frameworkRef = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+}
+$sdkPath = Join-Path $env:ProgramFiles 'dotnet\sdk'
+$compiler = Get-ChildItem -LiteralPath $sdkPath -Directory |
+    Sort-Object { [version](($_.Name -split '-')[0]) } -Descending |
+    ForEach-Object { Join-Path $_.FullName 'Roslyn\bincore\csc.dll' } |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $compiler) { throw 'Install a .NET SDK to build this project.' }
+$out = New-Item -ItemType Directory -Force -Path (Join-Path $projectPath 'outputs')
+$target = Join-Path $out.FullName 'MalodyKeyBridge.exe'
+$libs = 'mscorlib','System','System.Core','System.Windows.Forms','System.Drawing','System.IO.Compression','System.IO.Compression.FileSystem','System.Xml','System.Xml.Linq','System.Web.Extensions'
+$refs = foreach ($lib in $libs) { '/r:' + (Join-Path $frameworkRef ($lib + '.dll')) }
+$sources = (Get-ChildItem -LiteralPath (Join-Path $projectPath 'src') -Filter '*.cs').FullName
+$resources = (Get-ChildItem -LiteralPath (Join-Path $projectPath 'src') | Where-Object { $_.Extension -in '.lua','.txt' }) | ForEach-Object { '/resource:' + $_.FullName + ',' + $_.Name }
+& dotnet $compiler /nologo /nostdlib+ /target:winexe /platform:anycpu /langversion:latest /optimize+ /deterministic+ /utf8output $resources "/out:$target" $refs $sources
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Get-Item -LiteralPath $target | Select-Object FullName,Length

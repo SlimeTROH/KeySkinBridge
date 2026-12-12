@@ -1,0 +1,508 @@
+-- Each lane has independent start and hit points. Apply 4.x interpolation
+-- before projection. Move only visual children, keeping V's native note state.
+local legacyNoteGeometry
+local legacyDepthBand
+local visibleNotes,visibleCount={},0
+local projectivePoint,projectCaps,projectBody,sourceAxes
+notePool={}
+do
+    local paths={GEOMETRY_PATHS}
+    local plane=SOURCE_PLANE
+    local sourceWidth,sourceHeight=SOURCE_WIDTH,720
+    local lnCutPx=LN_CUT_PX
+    local prevInit,prevUpdate,prevFinish=Init,Update,OnFinish
+    local root,camera,widget,spriteType,rectType,simple,v2,v3,quat,items,ready
+    local listener
+    local x0,y0,unitsX,unitsY
+    local layer,viewType,flags,fields
+    local rayBase,rayFar,zero,world,viewMatrix,projectionMatrix
+    local lastWidth,lastHeight,viewport
+    local axes={}
+    local taper=false
+    for _,path in ipairs(paths) do
+        if path then
+            local dx,dy=(path[3]-path[1])*sourceWidth,(path[4]-path[2])*sourceHeight
+            path.len=math.sqrt(dx*dx+dy*dy)
+            if path[5]~=path[7] or path[6]~=path[8] or path[11] or path[12] then taper=true end
+        end
+    end
+    local depth,vertical=0,1
+    if plane then
+        local a,eye=math.rad(plane),1/1.1566
+        local fov=math.atan(.5/eye)
+        local stretch=math.cos(fov)/math.cos(fov+a)
+        depth,vertical=stretch*math.sin(a)/eye,stretch*math.cos(a)
+        local near,far=10/(sourceHeight*eye),1+4/eye
+        local slope=vertical+depth*.5
+        local lower,upper=-math.huge,math.huge
+        local function constrain(a,b)
+            if b>0 then lower=math.max(lower,-a/b)
+            elseif b<0 then upper=math.min(upper,-a/b) end
+        end
+        constrain(1-near,depth)
+        constrain(far-1,-depth)
+        constrain(0,slope)
+        constrain(1,depth-slope)
+        legacyDepthBand={lower*sourceHeight,upper*sourceHeight}
+    end
+    local function setup()
+        local unity=CS.UnityEngine
+        local go=unity.GameObject.Find('RootPlay/Track 3D/Track Scale/Track Rect/Track Anchor/Track/Content/Notes')
+        local eye=unity.GameObject.Find('RootPlay/Camera')
+        if not go or not eye then return false end
+        root,camera=go.transform,eye:GetComponent(typeof(unity.Camera))
+        xlua.load_assembly('Assembly-CSharp')
+        widget=unity.Object.FindObjectOfType(typeof(CS.Malody.Scene.Play.Widget.WidgetKeyTrack3D))
+        spriteType,simple=typeof(unity.SpriteRenderer),unity.SpriteDrawMode.Simple
+        rectType=typeof(CS.Malody.UI.UISpriteRect)
+        v2,v3,quat=unity.Vector2,unity.Vector3,unity.Quaternion
+        zero=v3(0,0,1)
+        viewport=unity.Screen
+        world,viewMatrix,projectionMatrix=nil,nil,nil
+        layer=root:GetComponent(typeof(CS.Malody.Play.NoteLayer))
+        if plane then assert(layer,'Key NoteLayer') end
+        viewType=typeof(CS.Malody.Scene.Play.Note.PlayNoteKey)
+        flags=CS.System.Reflection.BindingFlags.__CastFrom(52)
+        fields={}
+        items={}
+        return camera~=nil and widget~=nil
+    end
+    local function surface(note,name)
+        local rect=note:Find(name)
+        if rect then return {rect=rect,renderer=rect:GetComponent(spriteType),sizer=rect:GetComponent(rectType),go=rect.gameObject} end
+    end
+    local function size(part,w,h,visible)
+        local rect=part.rect
+        if not visible then w,h=0,0 end
+        local r=rect.rect
+        if math.abs(r.width-w)+math.abs(r.height-h)>.02 then
+            local d=rect.sizeDelta
+            rect.sizeDelta=v2(d.x+w-r.width,d.y+h-r.height)
+            if part.sizer then part.sizer:UpdateSpriteSize() end
+        end
+        -- V's skinned heads also write SpriteRenderer.size independently of
+        -- the RectTransform. A correct rectangle can still draw a lane-wide oval.
+        local sr=part.renderer
+        if not sr or not sr.sprite then return end
+        if sr.drawMode==simple then
+            local pixels,ppu=sr.sprite.rect,sr.sprite.pixelsPerUnit
+            if pixels.width>0 and pixels.height>0 then rect.localScale=v3(w*ppu/pixels.width,h*ppu/pixels.height,1) end
+        else
+            local scale=rect.localScale
+            if math.abs(scale.x)<.00001 or math.abs(scale.y)<.00001 then return end
+            local sw,sh=w/math.abs(scale.x),h/math.abs(scale.y)
+            local current=sr.size
+            if math.abs(current.x-sw)+math.abs(current.y-sh)>.00001 then sr.size=v2(sw,sh) end
+        end
+    end
+    local function field(obj,key)
+        local f=fields[key]
+        if not f then
+            local typ=obj:GetType()
+            while typ and not f do f=typ:GetField(key,flags);typ=typ.BaseType end
+            fields[key]=assert(f,'Key lane field '..key)
+        end
+        return f:GetValue(obj)
+    end
+    local function times(item,nativeHead,nativeTail,travel)
+        if travel then return nativeHead/travel,nativeTail/travel end
+        local view=item.view
+        local carrier=view and field(view,'szu')
+        if not carrier then return nil end
+        local speed=field(carrier,'sya')
+        local start=field(carrier,'gea').displayY
+        local finish=start
+        if field(view,'ces') then
+            -- PlayNoteKey.UpdateObject reads the shortened/frozen head from
+            -- the hold runtime, then calculates delta Y before camera scaling.
+            start=field(view,'cpx').headY
+            finish=field(carrier,'gef').displayY
+        end
+        local head=layer:CalculateDeltaY(start,speed,false)/632.5
+        if finish==start then return head,head end
+        return head,layer:CalculateDeltaY(finish,speed,false)/632.5
+    end
+    local function samplePlane(distance,result)
+        local function at(x,y)
+            return root:InverseTransformPoint(camera:ViewportToWorldPoint(v3(x,y,distance)))
+        end
+        local a,b,c=at(0,0),at(1,0),at(0,1)
+        result=result or {}
+        result[1],result[2],result[3]=a.x,a.y,a.z
+        result[4],result[5],result[6]=b.x-a.x,b.y-a.y,b.z-a.z
+        result[7],result[8],result[9]=c.x-a.x,c.y-a.y,c.z-a.z
+        return result
+    end
+    local function point(x,y)
+        local divisor=1+depth*y
+        if divisor<=.00001 then return nil end
+        local sx=.5+(x-.5)/divisor
+        local sy=.5+(vertical*y-.5)/divisor
+        -- At a fixed camera depth, world coordinates are affine in viewport X/Y.
+        -- Intersect two such samples with the note plane. Six native samples per
+        -- frame serve all notes, even when an ancestor or the viewport changes.
+        local a,b=rayBase,rayFar
+        local ox,oy,oz=a[1]+sx*a[4]+sy*a[7],a[2]+sx*a[5]+sy*a[8],a[3]+sx*a[6]+sy*a[9]
+        local dx,dy,dz=b[1]+sx*b[4]+sy*b[7]-ox,b[2]+sx*b[5]+sy*b[8]-oy,b[3]+sx*b[6]+sy*b[9]-oz
+        if math.abs(dz)<.000001 then return nil end
+        local t=-oz/dz
+        if t<0 then return nil end
+        return ox+t*dx,oy+t*dy
+    end
+    -- Give each corner a camera distance proportional to D/q. The GPU
+    -- then interpolates u*q/D and v*q/D with denominator q/D, just like
+    -- the old texture2DProj shader. The two cached ray planes are in the
+    -- note parent's local coordinates. No per-vertex API calls are needed.
+    local function weighted(owner,x,y,q)
+        x,y=x/sourceWidth,y/sourceHeight
+        local d=1+depth*y
+        if d<=.00001 or q<=0 then return end
+        local sx,sy=.5+(x-.5)/d,.5+(vertical*y-.5)/d
+        local a,b=rayBase,rayFar
+        local ox,oy,oz=a[1]+sx*a[4]+sy*a[7],a[2]+sx*a[5]+sy*a[8],a[3]+sx*a[6]+sy*a[9]
+        local t=d/q
+        return ox+t*(b[1]+sx*b[4]+sy*b[7]-ox)-owner.x,
+               oy+t*(b[2]+sx*b[5]+sy*b[8]-oy)-owner.y,
+               oz+t*(b[3]+sx*b[6]+sy*b[9]-oz)-(owner.z or 0)
+    end
+    -- At q=1 the source plane in the V carrier is affine. For the usual
+    -- horizontal camera basis one native sprite has exactly the four desired
+    -- corners. Compute that transform once for every cap in this frame.
+    local origin={x=0,y=0,z=0}
+    local function sampleAxes()
+        local x,y,z=weighted(origin,0,0,1)
+        local rx,ry,rz=weighted(origin,sourceWidth,0,1)
+        local tx,ty,tz=weighted(origin,0,sourceHeight,1)
+        if not tx or rx<=x or math.abs(ry-y)+math.abs(rz-z)+math.abs(tx-x)>.01 then return end
+        local dy,dz=ty-y,tz-z
+        local height=math.sqrt(dy*dy+dz*dz)
+        if height<.001 then return end
+        axes.x,axes.y,axes.z=x,y,z
+        axes.sx,axes.sy,axes.sz=(rx-x)/sourceWidth,dy/sourceHeight,dz/sourceHeight
+        axes.unitY=height/sourceHeight
+        local angle=math.deg(math.atan(dz,dy))
+        if not axes.angle or math.abs(angle-axes.angle)>.0001 then
+            axes.angle,axes.rotation=angle,quat.Euler(angle,0,0)
+        end
+        return axes
+    end
+    local function sourceCap(path,t,sizes,cap)
+        -- 4.3.7 0x4F1153 / 0x4F178F park a future head/tail at the authored
+        -- start point. V pools them several seconds before they should be drawn.
+        t=math.min(1,t)
+        local size=sizes or path
+        local i=sizes and 1 or 5
+        -- 0x4F11F2/0x4F11F7 continue resizing a missed note past the line
+        -- using the same signed progress as its position.
+        local w=math.max(0,size[i]+(size[i+2]-size[i])*t)
+        local h=math.max(0,size[i+1]+(size[i+3]-size[i+1])*t)
+        local x=path[1]+(path[3]-path[1])*t+size[i+4]*w
+        local y=path[2]+(path[4]-path[2])*t+size[i+5]*h
+        cap[1],cap[2],cap[3],cap[4]=x*sourceWidth,y*sourceHeight,w*sourceWidth,h*sourceHeight
+        return cap
+    end
+    local function project(cap)
+        local x,y,w,h=cap[1]/sourceWidth,cap[2]/sourceHeight,cap[3]/sourceWidth,cap[4]/sourceHeight
+        if not plane then return x0+x*unitsX,y0+y*unitsY,w*unitsX,h*unitsY end
+        local cx,cy=point(x,y)
+        local rx=point(x+w*.5,y)
+        local _,bottom=point(x,y-h*.5)
+        local _,top=point(x,y+h*.5)
+        if not (cx and rx and bottom and top) then return nil end
+        return cx,cy,2*math.abs(rx-cx),math.abs(top-bottom)
+    end
+    local function mapSource(owner,x,y)
+        x,y=x/sourceWidth,y/sourceHeight
+        local px,py
+        if plane then px,py=point(x,y)
+        else px,py=x0+x*unitsX,y0+y*unitsY end
+        if px then return px-owner.x,py-owner.y end
+    end
+    local function endSprite(part,x,y,w,h,carrierX,carrierY,visible,stable)
+        if not part then return end
+        -- Cache the anchor offsets and scale from the first visible frame.
+        if not stable or not part.fixed then
+            size(part,w,h,visible)
+            part.w,part.h=visible and w or nil,h
+            local sr=part.renderer
+            part.fixed=visible and sr and sr.sprite and sr.drawMode~=simple and sr.size
+            if part.fixed then
+                local d,scale=part.rect.sizeDelta,part.rect.localScale
+                part.delta=d
+                part.dx,part.dy=d.x-w,d.y-h
+                part.sx,part.sy=math.abs(scale.x),math.abs(scale.y)
+                if part.sx<.00001 or part.sy<.00001 then part.fixed=nil end
+            end
+        else
+            -- Key resets the rectangle, then UISpriteRect reads it again
+            -- in OnWillRenderObject. Reapply both cached values together.
+            if part.w~=w or part.h~=h or not visible then
+                if not visible then w,h=0,0 end
+                part.delta=v2(part.dx+w,part.dy+h)
+                part.fixed=v2(w/part.sx,h/part.sy)
+                part.w,part.h=w,h
+            end
+            part.rect.sizeDelta=part.delta
+            part.renderer.size=part.fixed
+        end
+        local ax,ay=x-carrierX,y-carrierY
+        if not stable or part.ax~=ax or part.ay~=ay then
+            part.ax,part.ay=ax,ay
+            part.rect.anchoredPosition=v2(ax,ay)
+        end
+    end
+    local function drawNote(item,path,travel,lane,near,far,stable,pos)
+        local note=item.note
+        local t,ft=times(item,near,far,travel)
+        item.geometry=nil
+        if not t then return end
+        local body=item.body and item.hold~=false and item.body.go.activeInHierarchy
+        local enabled=body and item.body.renderer and item.body.renderer.enabled
+        local hold=enabled
+        if item.hold~=nil then hold=item.hold
+        elseif path[11] and item.view then hold=field(item.view,'ces') end
+        item.isHold=hold
+        local head=sourceCap(path,t,hold and path[11] or nil,item.first)
+        local hasTail=body and enabled~=false or hold
+        local visFt,cutHidden=ft,false
+        if hasTail and lnCutPx>0 and path.len and path.len>1 then
+            local cutT=lnCutPx/path.len
+            if ft-cutT<=t+.0002 then
+                visFt,cutHidden=t,true
+            else
+                visFt=ft-cutT
+            end
+        end
+        local tail=hasTail and sourceCap(path,visFt,hold and path[12] or nil,item.last) or head
+        if hasTail then
+            if cutHidden then
+                tail[3],tail[4],tail[5]=0,0,0
+            else
+                -- Keep the unclamped tail scroll distance so tiled hold patterns keep
+                -- scrolling downward smoothly even before the tail enters the playfield.
+                local extra=0
+                if visFt>1 then extra=(visFt-1)*path.len end
+                tail[5]=extra
+            end
+        end
+        pos=pos or note.localPosition
+        local owner=item.owner
+        owner.x,owner.y,owner.z=pos.x,pos.y,pos.z
+        local visible=t<=1
+        local managedBody=enabled and projectBody and projectBody[lane]
+        item.visible,item.lane=visible,lane
+        if hasTail or plane then item.geometry=true end
+        if plane and projectCaps and visible then
+            -- Projected sprites own the four corners. Do not resize the hidden
+            -- native rectangles first or force their UI layout rebuilds.
+            if enabled and legacyBodies and legacyBodies[lane] then
+                if legacyLaneBody(note,lane,head,tail,item.map,true,legacyDepthBand,item.body) then return end
+            end
+            if not hasTail or managedBody then return end
+        end
+        local hx,hy,hw,hh=project(head)
+        local showHead=visible and hx~=nil
+        if not hx then hx,hy,hw,hh=0,0,0,0 end
+        local cx=owner.x
+        endSprite(item.head,hx,hy,hw,hh,cx,near,showHead,stable)
+        if not hasTail then return end
+        local tx,ty,tw,th=project(tail)
+        local showTail=visible and not cutHidden and tx~=nil
+        if not tx then tx,ty,tw,th=0,0,0,0 end
+        endSprite(item.tail,tx,ty,tw,th,cx,far,showTail,stable)
+        if body and visible and legacyBodies and legacyBodies[lane] and legacyLaneBody then
+            if legacyLaneBody(note,lane,head,tail,item.map,not cutHidden,legacyDepthBand,item.body) then return end
+        end
+        if body and (not visible or not managedBody or cutHidden) then
+            local dx,dy=tx-hx,ty-hy
+            local bw,bh=(hw+tw)*.5,cutHidden and 0 or math.sqrt(dx*dx+dy*dy)
+            endSprite(item.body,hx,hy,bw,bh,cx,near,showHead and showTail,stable)
+            local ang=-math.deg(math.atan(dx,dy))
+            if item.bodyAngle~=ang then
+                item.bodyAngle=ang
+                item.body.rect.localRotation=quat.Euler(0,0,ang)
+            end
+        end
+    end
+    local function makeItem(note,index,entry)
+        local item={note=note,index=index,head=surface(note,'Head'),tail=surface(note,'Tail'),body=surface(note,'Body'),
+                    view=entry and entry.view or note:GetComponent(viewType),first={},last={},owner={}}
+        item.map=function(x,y) return mapSource(item.owner,x,y) end
+        return item
+    end
+    local function unpark(item)
+        if item.scale then
+            item.note.localScale=item.scale
+            item.scale=nil
+        end
+    end
+    local function resetPool()
+        for _,item in pairs(items or {}) do
+            if item.scale and not item.note:Equals(nil) then unpark(item) end
+            item.data,item.geometry=nil,nil
+        end
+        visibleCount=0
+    end
+    local function visit(i,note,entry,travel,base,scale)
+        local item=items[i]
+        if not item or item.note~=note then
+            if item and item.scale and not item.note:Equals(nil) then unpark(item) end
+            item=makeItem(note,i,entry)
+            items[i]=item
+        end
+        local same=entry and entry.note and item.data==entry.note
+        local lane=entry and entry.lane or math.floor(note.anchorMin.x*#paths+.5)+1
+        local p=paths[lane]
+        item.geometry,item.visible=nil,false
+        if not p then unpark(item);item.data=nil;return end
+        item.hold=entry and entry.hold
+        if entry and not same then
+            item.data,item.start=entry.note,nil
+            -- CalculateDeltaYUnscaled uses (displayY-currentY)*hs. Sample
+            -- the layer's affine map just twice per frame. Never box an
+            -- offset vector for the bulk of V's multi-second lookahead.
+            local carrier=base and entry.note and entry.view and field(entry.view,'szu')
+            if carrier then
+                item.start=field(carrier,'gea').displayY
+                item.hs=field(carrier,'sya')
+            end
+        end
+        local near,pos
+        local future=base and item.start and item.hs>0 and (base+scale*item.start)*item.hs>1.002
+        if not future then
+            if item.hold==false and travel then
+                -- V's tap carrier is a zero-height rect. One localPosition
+                -- read supplies both the scroll distance and its origin.
+                pos=note.localPosition
+                near=pos.y
+            else near=note.offsetMin.y end
+        end
+        if entry and (future or travel and near>travel) then
+            if not item.scale then item.scale=note.localScale;note.localScale=zero end
+            return
+        end
+        if item.scale then unpark(item);same=false end
+        drawNote(item,p,travel,lane,near,item.hold==false and near or note.offsetMax.y,same and not plane,pos)
+        if item.visible then
+            visibleCount=visibleCount+1
+            visibleNotes[visibleCount]=item
+        end
+    end
+    local function refreshCamera()
+        -- Changing the note pool does not invalidate the camera. Refresh
+        -- on a real transform, viewport or projection change only.
+        local w=root.localToWorldMatrix
+        if w then
+            local v,p=camera.worldToCameraMatrix,camera.projectionMatrix
+            local width,height=viewport.width,viewport.height
+            if world and viewMatrix and projectionMatrix and lastWidth==width and lastHeight==height and
+                world:Equals(w) and viewMatrix:Equals(v) and projectionMatrix:Equals(p) then return true end
+            lastWidth,lastHeight=width,height
+            world,viewMatrix,projectionMatrix=w,v,p
+        end
+        local z=camera:WorldToViewportPoint(root.position).z
+        if plane or taper and projectBody then
+            rayBase=samplePlane(0,rayBase)
+            rayFar=samplePlane(math.max(1,z),rayFar)
+            projectivePoint=math.abs(rayBase[4])+math.abs(rayBase[8])<.001 and weighted or nil
+            sourceAxes=plane and projectivePoint and sampleAxes()
+        end
+        if not plane then
+            local bl=root:InverseTransformPoint(camera:ViewportToWorldPoint(v3(0,0,z)))
+            local tr=root:InverseTransformPoint(camera:ViewportToWorldPoint(v3(1,1,z)))
+            x0,y0,unitsX,unitsY=bl.x,bl.y,tr.x-bl.x,tr.y-bl.y
+            if unitsX<=0 or unitsY<=0 then world=nil;return end
+        end
+        for _,item in pairs(items) do item.data=nil end
+        return true
+    end
+    local function update()
+        visibleCount=0
+        local travel=widget:GetNoteDistanceFromDeltaY(632.5,true)
+        if travel<=0 or not refreshCamera() then return end
+        if layer and layer.CalculateDeltaY then
+            -- V computes d(t)=A*t/(1-B*t), then clamps it. Use the
+            -- transform offsets directly for the linear, unclamped case.
+            if math.abs(widget:GetNoteDistanceFromDeltaY(316.25,true)*2-travel)>.02 then travel=nil end
+        end
+        -- 0x5AC343..0x5AC3A8 sets the source scroll window to 632.5 /
+        -- speed. The V carrier already incorporates the player's speed and SV.
+        local count=root.childCount
+        local active=notePool.root==root and notePool.count==count and notePool.items or nil
+        local base,scale
+        if active and layer and layer.CalculateDeltaY then
+            base=layer:CalculateDeltaY(0,1,false)/632.5
+            scale=(layer:CalculateDeltaY(632.5,1,false)/632.5-base)/632.5
+        end
+        for i=0,count-1 do
+            local entry=active and active[i]
+            local note=entry and entry.tr or root:GetChild(i)
+            if entry and entry.active or not entry and note.gameObject.activeInHierarchy then
+                visit(i,note,entry,travel,base,scale)
+            elseif items[i] and items[i].data then
+                items[i].geometry,items[i].data=nil,nil
+            end
+        end
+    end
+    local function draw()
+        if ready then
+            local ok,err=pcall(update)
+            if not ok then ready=false;resetPool(); Game:Log('KeyBridge lane layout: '..tostring(err)) end
+        end
+    end
+    local function detach()
+        if listener then
+            pcall(function()
+                cameraListener('onPreCull',listener,false)
+            end)
+            listener=nil
+        end
+    end
+    function Init()
+        if prevInit then prevInit() end
+        local okVar,vStr=pcall(function() return Module:GetString('投机取巧缩短 (px, 0=关闭)') end)
+        if okVar and vStr and vStr~='' then
+            local nv=tonumber(vStr)
+            if nv then lnCutPx=math.max(0,math.min(300,nv)) end
+        end
+        detach();resetPool()
+        local ok,result=pcall(setup); ready=ok and result
+        if not ready then Game:Log('KeyBridge lane layout: '..tostring(result)); return end
+        legacyNoteGeometry=function(i,note)
+            local item=ready and items[i]
+            if item and item.note==note and item.geometry then
+                return item.first,item.last,item.map,item.visible,plane,item.owner
+            end
+        end
+        -- The canvas updates child transforms after ObjectLayer.onAfterUpdate.
+        -- Write the final geometry just before the track camera culls its sprites.
+        local registered,err=pcall(function()
+            local function callback(c)
+                if c==camera then draw()
+                elseif camera:Equals(nil) then detach() end
+            end
+            cameraListener('onPreCull',callback,true)
+            listener=callback
+        end)
+        if not registered then Game:Log('KeyBridge camera hook: '..tostring(err)) end
+    end
+    function Update()
+        if prevUpdate then prevUpdate() end
+        if not listener then draw() end
+    end
+    local prevRetry=OnRetry
+    function OnRetry(...)
+        resetPool()
+        if prevRetry then return prevRetry(...) end
+    end
+    function OnFinish(...)
+        detach()
+        resetPool()
+        notePool.items,notePool.root=nil,nil
+        legacyNoteGeometry=nil
+        visibleNotes,visibleCount,projectivePoint={},0,nil
+        ready=false
+        root,camera,widget,layer,fields,items=nil,nil,nil,nil,nil,nil
+        if prevFinish then return prevFinish(...) end
+    end
+end
