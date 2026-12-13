@@ -88,12 +88,14 @@ do
         for _,g in ipairs(fills) do
             if g.image and watchers[g.source] then
                 local shown=advance(g,now)
-                if shown then
+                if shown and (g.lastShown==nil or math.abs(shown-g.lastShown)>0.0005) then
+                    g.lastShown=shown
                     g.image.fillAmount=shown
                     -- Motion can project a skewed copy of this image.
                     local shear=legacyShearTransforms and legacyShearTransforms[g.name]
                     if shear then
-                        local graph=shear:GetComponent(typeof(CS.UnityEngine.UI.Image))
+                        local graph=g.shearGraph or shear:GetComponent(typeof(CS.UnityEngine.UI.Image))
+                        g.shearGraph=graph
                         if graph then graph.fillAmount=shown end
                     end
                 end

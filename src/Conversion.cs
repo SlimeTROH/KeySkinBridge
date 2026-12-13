@@ -59,6 +59,10 @@ namespace KeySkin
             }
             return SkinFormat.Malody4;
         }
+        internal static double Factor(SkinFormat source, ConvertTarget target, bool nativeNotes, int? thickness)
+            => thickness.HasValue ? thickness.Value / 100.0 :
+                (source == SkinFormat.Malody4 && target != ConvertTarget.OsuMania && !nativeNotes ? 1 : 0);
+
         internal static bool FromV(string input) => DetectFormat(input)==SkinFormat.MalodyV;
         public static Result Convert(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,bool? reverse=null,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null)
         {
@@ -68,8 +72,10 @@ namespace KeySkin
         public static Result Convert(string input,string output,ConvertTarget target,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null)
         {
             if(target==ConvertTarget.LnCutOnly)
-                return LnCutAdjust.Adjust(input,output,log,lnCutPx??60.0,sourceAspectRatio,stockPath,osuSim);
+                return LnCutAdjust.Adjust(input,output,log,lnCutPx,sourceAspectRatio,stockPath,osuSim);
             var format=DetectFormat(input);
+            if(target==ConvertTarget.MalodyBoth && format!=SkinFormat.OsuMania)
+                throw new InvalidDataException("双版本输出仅适用于 osu!mania 输入。混合队列请选择自动匹配。");
             if(target==ConvertTarget.OsuMania)
                 return MalodyToOsu.Convert(input,output,log,sourceAspectRatio,compensation,stockPath,judgeMode,lnCutPx);
             if(format==SkinFormat.OsuMania)
@@ -140,7 +146,7 @@ namespace KeySkin
                                 filename+=" (V)";
                             }
                             var osuSimAssets=OsuSim.AttachToSkin(skin,osuSim,customJudge6Pngs);
-                            if(osuSim!=null && osuSim.Enabled)
+                            if(osuSim!=null && osuSim.HasAnyOutput)
                                 doc.Warn("已启用 Malody V 实时 osu! 模拟（与原 Acc/Score 同步显示 · 自动识别 Turbo 尾判 · 已自动写入游戏内皮肤变量）。");
                             var sounds=SkinAudio.Build(doc,skin);
                             string cover=Get(info,"cover","");
@@ -195,10 +201,14 @@ namespace KeySkin
             => DefaultOutput(input,reverse?ConvertTarget.Malody4:ConvertTarget.Auto);
         public static string DefaultOutput(string input,ConvertTarget target)
         {
-            string path=Path.GetFullPath(input).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
             SkinFormat fmt;
             try { fmt=DetectFormat(input); }
             catch(Exception) { fmt=SkinFormat.Malody4; }
+            return DefaultOutput(input,target,fmt);
+        }
+        internal static string DefaultOutput(string input,ConvertTarget target,SkinFormat fmt)
+        {
+            string path=Path.GetFullPath(input).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
             string fname=Path.GetFileName(path);
             if(File.Exists(path) && (fname.Equals("info.asm",StringComparison.OrdinalIgnoreCase) ||
                 fname.Equals("skin.ini",StringComparison.OrdinalIgnoreCase)))

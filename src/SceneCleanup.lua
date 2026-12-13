@@ -32,7 +32,10 @@ do
         if finish then return finish(...) end
     end
 
-    local function notify()
+    local function notify(chartFinished)
+        if not finished and keyBridgeResultGate and finishEvent then
+            keyBridgeResultGate.chart = chartFinished == true
+        end
         local ok,err=pcall(clean)
         if not ok then Game:Log('KeyBridge scene cleanup: '..tostring(err)) end
         -- Let XLua release temporary delegate wrappers before the client
@@ -88,7 +91,7 @@ do
         local player=CS.UnityEngine.Object.FindObjectOfType(typeof(CS.Malody.Play.ChartPlayer))
         if player and player.onFinish then
             finishEvent=player.onFinish
-            onEnd=notify
+            onEnd=function() notify(true) end
             finishEvent:AddListener(onEnd)
         end
         local ok,err=pcall(watchDisable,scene)
@@ -106,6 +109,7 @@ do
 
     function Init(...)
         unsubscribe()
+        if keyBridgeResultGate then keyBridgeResultGate.chart=nil end
         finished=false
         if init then init(...) end
         if CS and xlua then
@@ -125,7 +129,7 @@ do
             update(...)
             if notePool and collectgarbage then
                 gcTick=gcTick+1
-                if gcTick>=8 then gcTick=0; collectgarbage('step',16) end
+                if gcTick>=16 then gcTick=0; collectgarbage('step',8) end
             end
         end
     end

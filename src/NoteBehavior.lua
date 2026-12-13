@@ -50,7 +50,8 @@ do
         -- allocation and a retirement can leave Count unchanged, but both
         -- change List<T>._version. Read-only hint, never alter the list.
         if versionField then
-            local pool=poolField:GetValue(layer)
+            local pool=lastPool
+            if not pool or count==0 then pool=poolField:GetValue(layer) end
             if pool then
                 local version=versionField:GetValue(pool)
                 if pool==lastPool and version==lastVersion and count==lastCount then
@@ -60,10 +61,14 @@ do
                 lastPool,lastVersion,lastCount=pool,version,count
             else lastPool=nil end
         end
+        if lastCount and count<lastCount then items={} end
         for i=0,count-1 do
-            local tr=root:GetChild(i)
             local entry=items[i]
-            if not entry or entry.tr~=tr then
+            local tr
+            if entry then
+                tr=entry.tr
+            else
+                tr=root:GetChild(i)
                 entry={tr=tr,go=tr.gameObject,view=tr:GetComponent(viewType)};items[i]=entry
             end
             local view=entry.view
@@ -88,14 +93,14 @@ do
             end
         end
         if notePool and listener then
-            notePool.root,notePool.count,notePool.items=root,count,items
+            notePool.root,notePool.count,notePool.items,notePool.sync=root,count,items,allocated
             if notePool.chords then notePool.chords(items) end
             if notePool.tiles then notePool.tiles(items,count) end
         end
     end
 
     local function detach()
-        if notePool then notePool.items,notePool.ticking=nil,nil end
+        if notePool then notePool.items,notePool.ticking,notePool.sync=nil,nil,nil end
         pending,poolField,versionField,lastPool,lastVersion,lastCount={},nil,nil,nil,nil,nil
         if listener then
             local old=listener;listener=nil

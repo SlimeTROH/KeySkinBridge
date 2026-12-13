@@ -2,7 +2,7 @@
 -- plane. A width/height fit loses the shear along the outer lanes.
 do
     local priorInit,priorFinish=Init,OnFinish
-    local unity,root,camera,before,after,types
+    local unity,tmpV2,tmpV3,staticBounds,root,camera,before,after,types,frameTick
     local views,hidden={},{}
 
     local function restore()
@@ -50,6 +50,7 @@ do
         local filter=object:AddComponent(types.filter)
         part.mesh=unity.Mesh()
         part.mesh:MarkDynamic()
+        part.mesh.bounds=staticBounds
         filter.sharedMesh=part.mesh
         part.block=unity.MaterialPropertyBlock()
         local array=CS.System.Array.CreateInstance
@@ -60,7 +61,7 @@ do
         part.indices[0],part.indices[1],part.indices[2]=0,2,1
         part.indices[3],part.indices[4],part.indices[5]=1,2,3
     end
-    local function placeSprite(note,part,cap,owner,order,sprite,material)
+    local function placeSprite(note,part,cap,owner,order,sprite,material,sameNote,nearHit,idx)
         -- A rectangle in the old source plane is still a rectangle in
         -- world space. Let SpriteRenderer generate the corners and let
         -- the track camera handle perspective and viewport clipping.
@@ -86,18 +87,39 @@ do
         if part.angle~=a.angle then tr.localRotation=a.rotation;part.angle=a.angle end
         if part.order2~=order then sr.sortingOrder=order;part.order2=order end
         local w,h=a.sx*cap[3]*part.factorX,a.unitY*cap[4]*part.factorY
-        if part.sx~=w or part.sy~=h then tr.localScale=unity.Vector3(w,h,1);part.sx,part.sy=w,h end
-        tr.localPosition=unity.Vector3(a.x+a.sx*cap[1]-owner.x,a.y+a.sy*cap[2]-owner.y,a.z+a.sz*cap[2]-owner.z)
-        sr.color=part.native.color
+        if not part.sx or math.abs(part.sx-w)>.0005 or math.abs(part.sy-h)>.0005 then
+            tmpV3.x,tmpV3.y,tmpV3.z=w,h,1
+            tr.localScale=tmpV3
+            part.sx,part.sy=w,h
+        end
+        local px,py,pz=a.x+a.sx*cap[1]-owner.x,a.y+a.sy*cap[2]-owner.y,a.z+a.sz*cap[2]-owner.z
+        if not part.px or math.abs(part.px-px)>.0005 or math.abs(part.py-py)>.0005 or math.abs(part.pz-pz)>.0005 then
+            tmpV3.x,tmpV3.y,tmpV3.z=px,py,pz
+            tr.localPosition=tmpV3
+            part.px,part.py,part.pz=px,py,pz
+        end
+        if (not sameNote) or (not part.hasCol2) or (nearHit and ((frameTick+idx)%3==0)) then
+            local c=part.native.color
+            if not part.hasCol2 or part.cr2~=c.r or part.cg2~=c.g or part.cb2~=c.b or part.ca2~=c.a then
+                sr.color=c
+                part.cr2,part.cg2,part.cb2,part.ca2,part.hasCol2=c.r,c.g,c.b,c.a,true
+            end
+        end
         part.active=sr
         sr.enabled=true
         return true
     end
-    local function drawCap(note,part,cap,point,owner,order)
+    local function drawCap(note,part,cap,point,owner,order,sameNote,nearHit,idx)
         if not part then return end
         local native=part.native
-        if not native.enabled or not part.go.activeInHierarchy then return end
-        local sprite,material=native.sprite,native.sharedMaterial
+        if not native.enabled or ((not sameNote or nearHit) and not part.go.activeInHierarchy) then return end
+        local sprite,material
+        if sameNote and part.cachedSprite and part.cachedMat then
+            sprite,material=part.cachedSprite,part.cachedMat
+        else
+            sprite,material=native.sprite,native.sharedMaterial
+            part.cachedSprite,part.cachedMat=sprite,material
+        end
         if not sprite or not material then return end
         native.enabled=false
         hidden[#hidden+1]=part
@@ -109,10 +131,13 @@ do
             lower=math.max(lower,legacyDepthBand[1]);upper=math.min(upper,legacyDepthBand[2])
         end
         if upper<=lower then return end
-        order=order or native.sortingOrder
+        if not order then
+            if sameNote and part.cachedOrder then order=part.cachedOrder
+            else order=native.sortingOrder; part.cachedOrder=order end
+        end
         if sourceAxes and (lower==bottom and upper==bottom+cap[4] or
             legacyDepthBand and legacyDepthBand[1]==0 and legacyDepthBand[2]>=719.999) and
-            placeSprite(note,part,cap,owner,order,sprite,material) then return end
+            placeSprite(note,part,cap,owner,order,sprite,material,sameNote,nearHit,idx) then return end
         if not part.mesh then mountMesh(note,part) end
         local newSprite=sprite~=part.sprite or material~=part.material
         if newSprite then
@@ -126,7 +151,11 @@ do
             part.renderer:SetPropertyBlock(part.block)
             part.sprite,part.material=sprite,material
         end
-        local tint=native.color
+        local tint=part.lastTint
+        if (not sameNote) or (not tint) or (nearHit and ((frameTick+idx)%3==0)) then
+            tint=native.color
+            part.lastTint=tint
+        end
         local dirty=part.r~=tint.r or part.g~=tint.g or part.b~=tint.b or part.a~=tint.a
         local clipped=lower>bottom or upper<bottom+cap[4]
         local updateUV=newSprite or clipped or part.clipped
@@ -142,22 +171,23 @@ do
             end
             if not lx or not rx then return end
             local k=2*row
-            part.vertices[k],part.vertices[k+1]=unity.Vector3(lx,ly,lz or 0),unity.Vector3(rx,ry,rz or 0)
+            tmpV3.x,tmpV3.y,tmpV3.z=lx,ly,lz or 0; part.vertices[k]=tmpV3
+            tmpV3.x,tmpV3.y,tmpV3.z=rx,ry,rz or 0; part.vertices[k+1]=tmpV3
             if updateUV then
                 local v=part.v0+(part.v1-part.v0)*(y-bottom)/cap[4]
-                part.uv[k],part.uv[k+1]=unity.Vector2(part.u0,v),unity.Vector2(part.u1,v)
+                tmpV2.x,tmpV2.y=part.u0,v; part.uv[k]=tmpV2
+                tmpV2.x,tmpV2.y=part.u1,v; part.uv[k+1]=tmpV2
             end
             if dirty then part.colors[k],part.colors[k+1]=tint,tint end
         end
         local mesh=part.mesh
         mesh.vertices=part.vertices
-        if not part.initialized then mesh.triangles=part.indices;part.initialized=true end
+        if not part.initialized then mesh.triangles=part.indices;mesh.bounds=staticBounds;part.initialized=true end
         if updateUV then
             mesh.uv=part.uv
             part.clipped=clipped
         end
         if dirty then mesh.colors=part.colors;part.r,part.g,part.b,part.a=tint.r,tint.g,tint.b,tint.a end
-        mesh:RecalculateBounds()
         if newSprite then part.renderer.sortingLayerID=native.sortingLayerID end
         if part.order~=order then part.renderer.sortingOrder=order;part.order=order end
         part.active=part.renderer
@@ -165,6 +195,7 @@ do
     end
     local function render()
         if not legacyNoteGeometry then return end
+        frameTick=(frameTick or 0)+1
         for j=1,visibleCount do
             local item=visibleNotes[j]
             local i,note=item.index,item.note
@@ -180,20 +211,32 @@ do
                         view={note=note,head=surface(note,'Head'),tail=surface(note,'Tail')}
                         views[i]=view
                     end
+                    local noteId=item.data
+                    local sameNote=(noteId~=nil and view.noteId==noteId)
+                    local nearHit=(item.t==nil) or (item.t<=0.25)
                     local hold=item.isHold
                     local a,b
                     if hold and view.tail and view.head then
-                        a,b=view.head.native.sortingOrder,view.tail.native.sortingOrder
-                        if a>b then a,b=b,a end
+                        if sameNote and view.ordA then
+                            a,b=view.ordA,view.ordB
+                        else
+                            a,b=view.head.native.sortingOrder,view.tail.native.sortingOrder
+                            if a>b then a,b=b,a end
+                            view.ordA,view.ordB=a,b
+                        end
                     end
-                    drawCap(note,view.head,head,point,owner,a)
-                    if hold then drawCap(note,view.tail,tail,point,owner,b) end
+                    drawCap(note,view.head,head,point,owner,a,sameNote,nearHit,i)
+                    if hold then drawCap(note,view.tail,tail,point,owner,b,sameNote,nearHit,i) end
+                    view.noteId=noteId
                 end
             end
         end
     end
     local function mount()
         unity=CS.UnityEngine
+        tmpV2,tmpV3=unity.Vector2(0,0),unity.Vector3(0,0,0)
+        staticBounds=unity.Bounds(unity.Vector3(0,0,0),unity.Vector3(1e5,1e5,1e5))
+        frameTick=0
         local go=unity.GameObject.Find('RootPlay/Track 3D/Track Scale/Track Rect/Track Anchor/Track/Content/Notes')
         local eye=unity.GameObject.Find('RootPlay/Camera')
         if not go or not eye then return end

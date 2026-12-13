@@ -1,10 +1,10 @@
 # KeySkinBridge (Malody & osu!mania 皮肤双向转换器)
 
-> **Version**: `2.0.0`  
+> **Version**: `2.1.2`
 > **Authors**: **SlimeTROH · Gemini · GPT**  
 > **Osu 模拟脚本提供**: **Anson_98**
 
-**KeySkinBridge** 是一款面向 Windows 的单文件、零外部依赖 **Key 模式皮肤双向转换与增强工具**，支持 **Malody 4.x (`.msz`) ↔ Malody V (`.msp`) ↔ osu!mania (`.osk`)** 互转，内置 **投机取巧（面尾缩短 / Percy LN）**、**16:9 实时可视化预览与 HUD 拖拽布局**，以及为 Malody V 打造的 **实时 osu!mania Score v1/v2 判定模拟系统（OsuSim）**。
+**KeySkinBridge** 是一款面向 Windows 的单文件、零外部依赖 **Key 模式皮肤双向转换与增强工具**，支持 **Malody 4.x (`.msz`) ↔ Malody V (`.msp`) ↔ osu!mania (`.osk`)** 互转，内置 **投机取巧（面尾缩短 / Percy LN + 判定区松手即消）**、**多比例静态预览与 HUD 拖拽布局**、**实时判定条（Hit Error Bar，支持 osu! 5 色与单开 Malody 3 色）**，以及为 Malody V 打造的 **实时 osu!mania Score v1 / v2 / lazer 判定模拟系统（OsuSim）**。
 
 ---
 
@@ -12,9 +12,9 @@
 
 ### 1. 三端双向皮肤转换（3K–10K）
 - **Malody 4.x (`.msz`) ↔ Malody V (`.msp`)**
-  - 完整支持 2D / 3D / 斜轨 / 扇形 / 多方向触区 / 混合触区 / 补间动画 / 图集 / 九宫格切边与音效双向转换。
+  - 支持 2D / 3D / 斜轨 / 扇形 / 多方向触区 / 混合触区 / 补间动画 / 图集 / 九宫格切边与音效双向转换。
   - 修复 4.x → V 平铺面条按住静止、提前松手残余下落问题；支持可选 **V 原生音符模式**（`--native-notes`）。
-  - V → 4.x 自动补偿 4.3.7 拉伸面身 Alpha 二次预乘变暗（$\sqrt{\alpha}$ 补偿），游玩帧数对齐原生皮肤。
+  - V → 4.x 自动补偿 4.3.7 拉伸面身 Alpha 二次预乘变暗（$\sqrt{\alpha}$ 补偿）。
 - **osu!mania (`.osk` / `skin.ini`) → Malody 4.x & Malody V**
   - 完整对齐 `ppy/osu` Legacy Mania 坐标系（`480p / 768p / @2x`）、`HitPosition` 底对齐、`-0` 动画优先、`KeysUnderNotes`、`UpsideDown`、`NoteBodyStyle` 与位图计分/血条/打击音效。
   - 智能解析 40k–100k 超长 Percy LN 贴图：自动提取内嵌圆角/渐变面尾帽并保留原皮自带投机取巧长度。
@@ -24,26 +24,25 @@
 
 ### 2. 投机取巧（面尾缩短 · Percy LN）与同版本调整
 - 默认推荐 **`60 px`**（可调 `0–300 px`，基于 720p 基准），未开启覆盖时自动保留原皮自带缩短量，开启时按**绝对像素覆写（绝不叠加）**，完整保留原面尾形状。
-- 支持 **同版本投机取巧模式**（`--to lncut`，不转游戏版本，原地调整）：
+- 支持 **同版本投机取巧模式**（`--to lncut`，不转游戏版本，生成新副本）：
   - **osu!mania → osu!mania**：无损平移或生成 Percy LN，不破坏原皮其余素材。
-  - **Malody V → Malody V**：非侵入式 `LnCutStandalone.lua` + Protobuf 原地修补，零破坏原判定与滚速。
+  - **Malody V → Malody V**：非侵入式 `LnCutStandalone.lua` + Protobuf 原地修补，零破坏原判定与滚速；开启面尾缩短后，在面尾判定区内提前松手会立即隐藏残留面尾，远离判定区中途松手则保持下落并兼容 Osu 尾判中途重接。
 
-### 3. 16:9 实时预览与可视化布局调整
-- 点击主界面 **「实时预览与布局调整…」** 打开交互式 16:9 画布：
-  - 拖动滑块实时预览长条缩短前后与读谱空隙变化。
-  - 直接用鼠标拖拽 **OSU Score / OSU Acc / MA 彩黄比 / 6 档判定计数** 的屏幕坐标与字号，一键「自动避让原 Acc/Score」。
+### 3. 队列和布局编辑
+- 双击所选项可切换预览键数、拖动计分组件和设置面尾缩短。预览使用所选比例和音符首帧，不执行游戏脚本。
+- 取消会放弃本次编辑。应用后对队列中所有兼容项生效。支持停止后继续、重试失败项和查看运行记录。
 
 ### 4. Malody V 实时 osu!mania 判定模拟（OsuSim · 原脚本思路提供：Anson_98）
 在「转为 Malody V」和「Malody V 同版本模式」下均可开启，与原皮肤原生 Malody Acc/Score 共存：
 - **独立实时 Note-Lock 状态机**：绕过 Malody Judge E 窗口裁剪，支持高频纵连防跳键、精确 Note Lock 与长条重接判定，AutoPlay（Marlo）自动回退 `OnHit()` 引擎。
 - **全自动识别**：自动检测 Malody V Turbo 尾判开关（`JudgeAtEnd`）、同目录 `.osu` 谱面 `OverallDifficulty` 与倍速 Mod（Dash `1.2x` / Rush `1.5x` / Slow `0.8x` / Turbo 自定义倍速）。
-- **完整覆盖四种判定组合**：无尾判 Score v1 / 无尾判 Score v2 / 有尾判 Score v1 / 有尾判 Score v2（无尾判下断条绝不扣 Acc、默认尾判满分；有尾判完全对齐 osu! 官方规则）。详见 [OsuSim 判定逻辑与边界案例规格书](docs/osusim-judgement-spec.md)。
-- **丰富 HUD 与零 GC 流畅动画**：
-  - 右侧实时显示当前模式（如 `OD8.0 V2 · 尾判关`）及 `彩300 / 300 / 200 / 100 / 50 / MISS` 实时计数与彩黄比（`MA`）。
+- **完整覆盖三种计分规则 × 尾判开关**：**`Score v1`** / **`Score v2`** / **`osu!lazer`**（Classic 100 万封顶，加倍速 Mod 亦不超 100w；倍速判定窗按 lazer 官方「先乘倍速再取整 `+0.5`」）。无尾判下需按住进入最低尾判区间才按满判尾结算（提前松太多判 MISS、过按不罚、超短面安全结算，且 v1 面头早打 `(W.meh, W.miss]` 尾区有按住判 50）；有尾判完全对齐 osu! 官方规则。详见 [OsuSim 判定逻辑与边界案例规格书](docs/osusim-judgement-spec.md)。
+- **实时判定条（Hit Error Bar）与计分动画**：
+  - 支持可拖动、可缩放（`40%–250%`）的屏幕中央下方实时打击偏移判定条（含衰减打击刻度与移动平均指示标）；**可脱离 osu! 计分独立开启**，未开 osu! 计分时自动切换为 Malody 原生 3 档判定颜色区间（`BEST / COOL / GOOD`，自动适配判定 A–E 与倍速）。
+  - 右侧实时显示当前模式（如 `OD8.0 Lazer · 尾判关`）及 `彩300 / 300 / 200 / 100 / 50 / MISS` 实时计数与彩黄比（`MA`）。
   - 单开关二选一 **Osu 连击原位替换原连击**（隐藏原连击，防长条按住狂涨连击）。
   - 可选 **6 档判定贴图**，内置 osu!mania 风格浮现弹跳、MISS 重击下坠与平滑淡出动画。
-  - **结算页常驻 Osu 成绩卡片**：自然打完谱面进入结算页时，自动在左上角空白区弹出最终 Score / Acc / 最大连击 / MA / 6 档判定卡片（零遮挡原结算 UI，纯 C# 点击即关、重开/下局或 45 秒自动清除，中途退出绝不弹窗，可在皮肤变量关闭）。
-  - 全部热路径零 GC 深度优化（改用 Malody 原生编译 `SkinModuleBaseWrap`、活跃长条池过滤与预缓存向量），240 FPS 高密多长条实测零卡顿尖刺。
+  - 自然结束后可显示成绩卡，在「计分选项」中可关闭。
   - 所有选项自动写入 Malody V 游戏内 **「`// 皮肤变量`」**，进游戏随时开关与调参。
 
 ---
@@ -51,12 +50,10 @@
 ## 快速使用
 
 ### 图形界面（GUI）
-1. 双击运行编译生成的 `outputs/MalodyKeyBridge.exe`（基于 .NET Framework 4.7.2+，单文件绿色运行）。
+1. 双击运行编译生成的 `outputs/MalodyKeyBridge-2.1.2-皮肤双向转换器.exe`（基于 .NET Framework 4.7.2+，单文件绿色运行；首次启动自动检测本机运行环境，缺件时原生弹窗提示并一键打开微软官方下载页，命令行可用 `--check-env` 诊断）。
 2. 将 `.msz` / `.msp` / `.osk` / `skin.ini` / `info.asm` 或皮肤文件夹拖入列表。
-3. 选择目标格式、投机取巧像素或点击 **「实时预览与布局调整…」** 配置 osu! 模拟 HUD，点击「开始转换」。
-4. 随时可点击界面右上角 **「使用说明…」** 查看内置离线说明。
-
-> 如 4.x 皮肤引用了旧游戏自带素材，点击「选择 4.x 资源库」并指向 Malody 4.3.7 目录中的 `skin.dll`。
+3. 选择目标格式，按需双击皮肤调整布局和计分选项，点击底部转换按钮。
+4. F1 查看离线说明。4.x 原版素材库可在高级设置中指定。
 
 ### 命令行（CLI）
 
@@ -72,8 +69,9 @@
 .\MalodyKeyBridge.exe --convert --to osu --ln-cut 60 --out ".\out" ".\straight.msz"
 .\MalodyKeyBridge.exe --convert --to osu --judge universal --out ".\out" ".\straight.msp"
 
-# 同版本投机取巧 / 注入 Malody V 实时 osu! 模拟（不转版本）
-.\MalodyKeyBridge.exe --convert --to lncut --ln-cut 60 --osu-sim --osu-od 8.0 --osu-v2 --osu-judge6 --out ".\out" ".\skin.msp"
+# 同版本投机取巧 / 注入 Malody V 实时 osu! 模拟或独立 Malody 实时判定条（不转版本）
+.\MalodyKeyBridge.exe --convert --to lncut --ln-cut 60 --osu-sim --osu-od 8.0 --osu-mode lazer --osu-judge6 --out ".\out" ".\skin.msp"
+.\MalodyKeyBridge.exe --convert --to lncut --hitbar --out ".\out" ".\skin.msp"
 .\MalodyKeyBridge.exe --convert --to lncut --ln-cut 0 --out ".\out" ".\percy_skin.osk"
 
 # 4.x -> V（可选 --native-notes / --stock）与 V -> 4.x（--reverse 等价于 --to 4x）
@@ -91,7 +89,7 @@
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-编译产物为单文件 `outputs/MalodyKeyBridge.exe`（自动将 `src/*.lua` 与 `src/Manual.txt` 嵌入资源）。
+编译产物为单文件 `outputs/MalodyKeyBridge.exe`（自动将 `src/*.lua`、`src/*.xaml` 与 `src/Manual.txt` 嵌入资源）。
 
 ---
 
@@ -100,9 +98,11 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```text
 KeySkinBridge/
 ├── build.ps1                      # 单文件 EXE 构建脚本
-├── src/                           # C# 核心转换器、WinForms GUI 与嵌入式 Lua 适配脚本
-│   ├── Program.cs                 # CLI 与主界面
-│   ├── PreviewForm.cs             # 16:9 实时预览与交互布局窗体
+├── src/                           # C# 核心转换器、WPF GUI 与嵌入式 Lua 适配脚本
+│   ├── Program.cs                 # CLI 与启动入口
+│   ├── Studio.cs / Batch.cs        # 桌面队列与转换设置
+│   ├── LayoutEditor.cs / Stage.cs / PreviewData.cs  # 预览与布局
+│   ├── *.xaml                     # 主界面、编辑页和控件主题
 │   ├── Conversion.cs              # 格式识别与多向转换调度
 │   ├── Translate.cs / VFormat.cs  # Malody 4.x -> Malody V 转换与 Protobuf 封装
 │   ├── Reverse*.cs                # Malody V -> Malody 4.x 反向转换
@@ -117,6 +117,8 @@ KeySkinBridge/
 ---
 
 ## 技术文档与发布记录
+
+- [2.1.0 桌面重构与审查记录](docs/release-2.1.0.md)
 
 - [OsuSim 四模式判定逻辑与边界案例规格书](docs/osusim-judgement-spec.md)
 - [2.0.0 发布说明](docs/release-2.0.0.md) · [1.5.2](docs/release-1.5.2.md) · [1.5.1](docs/release-1.5.1.md) · [1.5.0](docs/release-1.5.0.md) · [1.4.0](docs/release-1.4.0.md)

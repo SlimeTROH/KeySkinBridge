@@ -190,6 +190,7 @@ namespace KeySkin
             if(Keys==3) scripts.Add(ReadScript("Key3Input.lua"));
             if(UsesLayoutScript) scripts.Add(ReadScript(NativeNotes?"NativeLayout.lua":"HoldTiles.lua").Replace("KEYCOUNT",Keys.ToString())
                     .Replace("STRAIGHT",ThreeD?"false":"true")
+                    .Replace("SOURCE_WIDTH",SourceWidth.ToString("R",System.Globalization.CultureInfo.InvariantCulture))
                     .Replace("LANES",string.Join(",",TiledLanes.Select(i=>"["+i+"]=true")))
                     .Replace("NATIVE_STRETCH",string.Join(",",NativeStretch.Select(i=>"["+i+"]=true")))
                     .Replace("HOLD_SLICES",string.Join(",",SlicedHolds))

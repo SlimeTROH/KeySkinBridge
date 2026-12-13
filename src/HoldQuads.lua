@@ -2,7 +2,7 @@
 do
     local rules={STRETCHED_HOLDS}
     local previousInit,previousFinish=Init,OnFinish
-    local u,v2,v3,root,camera,pre,post,types,canBatchSprite
+    local u,v2,v3,tmpV2,tmpV3,staticBounds,root,camera,pre,post,types,canBatchSprite,frameTick
     local entries,hidden,hiddenCount,bodySprites={},{},0,{}
 
     -- The first endpoint of each edge corresponds to the left edge of the PNG.
@@ -54,6 +54,7 @@ do
             e.indices[k+3],e.indices[k+4],e.indices[k+5]=v+1,v+2,v+3
         end
         e.mesh:Clear()
+        e.mesh.bounds=staticBounds
         e.rows,e.r=rows,nil
     end
     local function create(e)
@@ -67,6 +68,7 @@ do
         local filter=e.go:AddComponent(types.filter)
         e.mesh=u.Mesh()
         e.mesh:MarkDynamic()
+        e.mesh.bounds=staticBounds
         filter.sharedMesh=e.mesh
         e.properties=u.MaterialPropertyBlock()
     end
@@ -122,15 +124,17 @@ do
         for i,p in ipairs(points) do
             local x,y=map(p[1],p[2])
             if not x then return false end
-            e.vertices[i-1],e.uv[i-1],e.colors[i-1]=u.Vector3(x,y,depth),u.Vector2(p[3],p[4]),color
+            tmpV3.x,tmpV3.y,tmpV3.z=x,y,depth
+            tmpV2.x,tmpV2.y=p[3],p[4]
+            e.vertices[i-1],e.uv[i-1],e.colors[i-1]=tmpV3,tmpV2,color
         end
         e.mesh.vertices=e.vertices
         e.mesh.uv,e.mesh.colors=e.uv,e.colors
-        if resized then e.mesh.triangles=e.indices end
+        if resized then e.mesh.triangles=e.indices; e.mesh.bounds=staticBounds end
         return true
     end
 
-    local function draw(e,rule,index)
+    local function draw(e,rule,index,item)
         local body=e.body.renderer
         local h,t,hw,hh,tw,map,tilted
         local sourceHead,sourceTail,project,visible,plane,owner
@@ -163,34 +167,42 @@ do
             if maxY<=band[1] or minY>=band[2] then return true end
             if minY>=band[1] and maxY<=band[2] then band=nil end
         end
+        local noteId=item and item.data
+        local sameNote=(noteId~=nil and e.noteId==noteId)
+        local nearHit=(not item) or (item.t==nil) or (item.t<=0.25)
         -- Fast batched SpriteRenderer path for flat, un-tapered vertical 2D hold bodies:
         -- avoids per-frame Mesh vertex uploads, RecalculateBounds(), and MaterialPropertyBlock batch breaks.
         if canBatchSprite and not tilted and not band and rule[1]~=2 and math.abs(ratio-1)<.0005 and math.abs(dx)<.05 and dy>0 then
-            local sprite,material=body.sprite,body.sharedMaterial
-            if not sprite or not material then return end
-            local bs=bodySprites[sprite]
-            if not bs then
-                local r,tex,ppu=sprite.textureRect,sprite.texture,sprite.pixelsPerUnit
-                local inset=r.height>1 and .5 or 0
-                local sub=u.Sprite.Create(tex,u.Rect(r.x,r.y+inset,r.width,math.max(1,r.height-2*inset)),
-                    v2(.5,0),ppu,0,u.SpriteMeshType.FullRect)
-                bs={sprite=sub,fx=ppu/math.max(1,r.width),fy=ppu/math.max(1,r.height-2*inset)}
-                bodySprites[sprite]=bs
-            end
-            if not e.fastSr then
-                local go=u.GameObject('KeyBridge Hold Sprite')
-                go.layer=e.body.transform.gameObject.layer
-                e.fastTr=go.transform
-                e.fastTr:SetParent(e.note,false)
-                e.fastSr=go:AddComponent(types.sprite)
-                e.fastSr.enabled=false
+            local bs=e.fastBs
+            if not sameNote or not e.fastSr or not bs then
+                local sprite,material=body.sprite,body.sharedMaterial
+                if not sprite or not material then return end
+                bs=bodySprites[sprite]
+                if not bs then
+                    local r,tex,ppu=sprite.textureRect,sprite.texture,sprite.pixelsPerUnit
+                    local inset=r.height>1 and .5 or 0
+                    local sub=u.Sprite.Create(tex,u.Rect(r.x,r.y+inset,r.width,math.max(1,r.height-2*inset)),
+                        v2(.5,0),ppu,0,u.SpriteMeshType.FullRect)
+                    bs={sprite=sub,fx=ppu/math.max(1,r.width),fy=ppu/math.max(1,r.height-2*inset)}
+                    bodySprites[sprite]=bs
+                end
+                if not e.fastSr then
+                    local go=u.GameObject('KeyBridge Hold Sprite')
+                    go.layer=e.body.transform.gameObject.layer
+                    e.fastTr=go.transform
+                    e.fastTr:SetParent(e.note,false)
+                    e.fastSr=go:AddComponent(types.sprite)
+                    e.fastSr.enabled=false
+                end
+                local fsr=e.fastSr
+                if e.fastSrc~=sprite then fsr.sprite=bs.sprite;e.fastSrc=sprite end
+                if e.fastMat~=material then fsr.sharedMaterial=material;e.fastMat=material end
+                local layerId,order=body.sortingLayerID,body.sortingOrder
+                if e.fastLayer~=layerId then fsr.sortingLayerID=layerId;e.fastLayer=layerId end
+                if e.fastOrder~=order then fsr.sortingOrder=order;e.fastOrder=order end
+                e.fastBs=bs
             end
             local fsr,ftr=e.fastSr,e.fastTr
-            if e.fastSrc~=sprite then fsr.sprite=bs.sprite;e.fastSrc=sprite end
-            if e.fastMat~=material then fsr.sharedMaterial=material;e.fastMat=material end
-            local layerId,order=body.sortingLayerID,body.sortingOrder
-            if e.fastLayer~=layerId then fsr.sortingLayerID=layerId;e.fastLayer=layerId end
-            if e.fastOrder~=order then fsr.sortingOrder=order;e.fastOrder=order end
             local bx0,by0=h.x,h.y
             local tx0,ty0=t.x,t.y
             local lx,ly,rx,ry
@@ -205,40 +217,62 @@ do
             if wUnits<.0001 or hUnits<.0001 then return true end
             local cx,cy=(lx+rx)*.5,math.min(ly,ry)
             local sx,sy=wUnits*bs.fx,hUnits*bs.fy
-            if e.fsx~=sx or e.fsy~=sy then ftr.localScale=v3(sx,sy,1);e.fsx,e.fsy=sx,sy end
-            local depth=owner and 0 or e.note:InverseTransformPoint(e.body.transform.position).z
-            ftr.localPosition=v3(cx,cy,depth)
-            local col=body.color
-            if e.fr~=col.r or e.fg~=col.g or e.fb~=col.b or e.fa~=col.a then
-                fsr.color=col
-                e.fr,e.fg,e.fb,e.fa=col.r,col.g,col.b,col.a
+            if not e.fsx or math.abs(e.fsx-sx)>.0005 or math.abs(e.fsy-sy)>.0005 then
+                tmpV3.x,tmpV3.y,tmpV3.z=sx,sy,1
+                ftr.localScale=tmpV3
+                e.fsx,e.fsy=sx,sy
             end
+            local depth=owner and 0 or e.note:InverseTransformPoint(e.body.transform.position).z
+            if not e.fcx or math.abs(e.fcx-cx)>.0005 or math.abs(e.fcy-cy)>.0005 or e.fcz~=depth then
+                tmpV3.x,tmpV3.y,tmpV3.z=cx,cy,depth
+                ftr.localPosition=tmpV3
+                e.fcx,e.fcy,e.fcz=cx,cy,depth
+            end
+            -- Only read body.color (boxes UnityEngine.Color) on spawn or when near/at hit line
+            if (not sameNote) or (not e.hasFastCol) or (nearHit and ((frameTick+index)%3==0)) then
+                local col=body.color
+                if not e.hasFastCol or e.fr~=col.r or e.fg~=col.g or e.fb~=col.b or e.fa~=col.a then
+                    fsr.color=col
+                    e.fr,e.fg,e.fb,e.fa,e.hasFastCol=col.r,col.g,col.b,col.a,true
+                end
+            end
+            e.noteId=noteId
             if e.renderer and e.renderer.enabled then e.renderer.enabled=false end
             e.activeRend=fsr
             fsr.enabled=true
             return true
         end
         if not e.mesh then create(e) end
-        local sprite,material=body.sprite,body.sharedMaterial
-        if not material then return end
-        local fresh=sprite~=e.sprite or material~=e.material
-        if fresh then
-            local rect,texture=sprite.textureRect,sprite.texture
-            e.x0,e.x1=rect.x/texture.width,(rect.x+rect.width)/texture.width
-            -- The atlas gutter otherwise bleeds into a stretched cap joint.
-            e.y0,e.y1=(rect.y+.5)/texture.height,(rect.y+rect.height-.5)/texture.height
-            e.renderer.sharedMaterial=material
-            body:GetPropertyBlock(e.properties)
-            e.properties:SetTexture('_MainTex',texture)
-            e.properties:SetColor('_RendererColor',u.Color.white)
-            e.renderer:SetPropertyBlock(e.properties)
-            e.sprite,e.material=sprite,material
+        local fresh=false
+        if not sameNote or not e.sprite or not e.material then
+            local sprite,material=body.sprite,body.sharedMaterial
+            if not sprite or not material then return end
+            fresh=sprite~=e.sprite or material~=e.material
+            if fresh then
+                local rect,texture=sprite.textureRect,sprite.texture
+                e.x0,e.x1=rect.x/texture.width,(rect.x+rect.width)/texture.width
+                -- The atlas gutter otherwise bleeds into a stretched cap joint.
+                e.y0,e.y1=(rect.y+.5)/texture.height,(rect.y+rect.height-.5)/texture.height
+                e.renderer.sharedMaterial=material
+                body:GetPropertyBlock(e.properties)
+                e.properties:SetTexture('_MainTex',texture)
+                e.properties:SetColor('_RendererColor',u.Color.white)
+                e.renderer:SetPropertyBlock(e.properties)
+                e.renderer.sortingLayerID=body.sortingLayerID
+                e.renderer.sortingOrder=body.sortingOrder
+                e.sprite,e.material=sprite,material
+            end
         end
         local weighted=projectivePoint and owner and ratio>.025 and ratio<40 and (tilted or math.abs(ratio-1)>.00001)
-        local rows=weighted and 1 or math.min(64,math.max(1,math.ceil(math.abs(math.log(ratio))/math.log(1.12))))
-        if tilted and not weighted then rows=math.max(rows,16) end
+        local rows=weighted and 1 or math.min(16,math.max(1,math.ceil(math.abs(math.log(ratio))/math.log(1.18))))
+        if tilted and not weighted then rows=math.max(rows,8) end
         local depth=owner and 0 or e.note:InverseTransformPoint(e.body.transform.position).z
-        local color=body.color
+        local color=e.lastColor
+        if (not sameNote) or (not color) or (nearHit and ((frameTick+index)%3==0)) then
+            color=body.color
+            e.lastColor=color
+        end
+        e.noteId=noteId
         -- The camera clips all four edges at the viewport automatically.
         -- For extreme angles, clip a horizontal strip in source space first.
         local first,last=0,1
@@ -251,7 +285,7 @@ do
         if band then
             -- The two edges can cross different clip boundaries on a
             -- diagonal. Keep the subdivided fallback for that case.
-            if weighted then rows=math.max(16,rows) end
+            if weighted then rows=math.max(8,rows) end
             if not drawClipped(e,h,dx,dy,ax,ay,bx,by,ratio,rows,map,depth,color,band) then return true end
         else
             local resized=e.rows~=rows
@@ -277,10 +311,12 @@ do
                     rx,ry=map(rx,ry)
                     if not lx or not rx then return true end
                 end
-                e.vertices[k],e.vertices[k+1]=v3(lx,ly,lz),v3(rx,ry,rz)
+                tmpV3.x,tmpV3.y,tmpV3.z=lx,ly,lz; e.vertices[k]=tmpV3
+                tmpV3.x,tmpV3.y,tmpV3.z=rx,ry,rz; e.vertices[k+1]=tmpV3
                 if updateUV then
                     local v=e.y0+(e.y1-e.y0)*s*ratio/(1+(ratio-1)*s)
-                    e.uv[k],e.uv[k+1]=v2(e.x0,v),v2(e.x1,v)
+                    tmpV2.x,tmpV2.y=e.x0,v; e.uv[k]=tmpV2
+                    tmpV2.x,tmpV2.y=e.x1,v; e.uv[k+1]=tmpV2
                 end
                 if updateColor then e.colors[k],e.colors[k+1]=color,color end
             end
@@ -290,12 +326,7 @@ do
                 e.mesh.colors=e.colors
                 e.r,e.g,e.b,e.a=color.r,color.g,color.b,color.a
             end
-            if resized then e.mesh.triangles=e.indices end
-        end
-        e.mesh:RecalculateBounds()
-        if fresh then
-            e.renderer.sortingLayerID=body.sortingLayerID
-            e.renderer.sortingOrder=body.sortingOrder
+            if resized then e.mesh.triangles=e.indices; e.mesh.bounds=staticBounds end
         end
         if e.fastSr and e.fastSr.enabled then e.fastSr.enabled=false end
         e.activeRend=e.renderer
@@ -321,6 +352,7 @@ do
         if e.go and not e.go:Equals(nil) then u.Object.Destroy(e.go) end
     end
     local function render()
+        frameTick=(frameTick or 0)+1
         local useList=visibleNotes and legacyNoteGeometry
         local count=useList and visibleCount or root.childCount
         for j=1,count do
@@ -330,7 +362,7 @@ do
             local note=item and item.note or root:GetChild(i)
             local e=entries[i]
             if e and e.note~=note then dispose(e);entries[i]=nil;e=nil end
-            if (not item and note.gameObject.activeInHierarchy) or (item and item.isHold and item.body) then
+            if (not item and note.gameObject.activeInHierarchy) or (item and item.isHold and item.body and item.bodyEnabled) then
                 local rule=rules[item and item.lane or math.floor(note.anchorMin.x*KEYCOUNT+.5)+1]
                 if rule then
                     if not e then
@@ -338,8 +370,9 @@ do
                         entries[i]=e
                     end
                     local b=e.body
-                    if b and e.head and e.tail and b.renderer.enabled and b.renderer.sprite and b.transform.gameObject.activeInHierarchy then
-                        if draw(e,rule,i) then
+                    local okBody=b and e.head and e.tail and (item and item.bodyEnabled or (b.renderer.enabled and b.transform.gameObject.activeInHierarchy))
+                    if okBody and (e.fastSrc or e.sprite or b.renderer.sprite) then
+                        if draw(e,rule,i,item) then
                             hiddenCount=hiddenCount+1
                             hidden[hiddenCount]=e
                             b.renderer.enabled=false
@@ -361,6 +394,9 @@ do
     local function setup()
         u=CS.UnityEngine
         v2,v3=u.Vector2,u.Vector3
+        tmpV2,tmpV3=v2(0,0),v3(0,0,0)
+        staticBounds=u.Bounds(v3(0,0,0),v3(1e5,1e5,1e5))
+        frameTick=0
         canBatchSprite=(u.Sprite~=nil and u.Sprite.Create~=nil and u.Rect~=nil and u.SpriteMeshType~=nil)
         local go=u.GameObject.Find('RootPlay/Track 3D/Track Scale/Track Rect/Track Anchor/Track/Content/Notes')
         local eye=u.GameObject.Find('RootPlay/Camera')

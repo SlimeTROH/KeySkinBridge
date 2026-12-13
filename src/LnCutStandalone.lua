@@ -1,22 +1,24 @@
 -- Standalone non-destructive LN tail shortening for any native Malody V skin.
--- Performance-tuned for IL2CPP/xLua (zero UnityEngine.*Wrap):
---   1. Subscribes to NoteLayer.onAfterUpdate + List<T>._version to track ONLY active hold notes
---      (skips all inactive pooled notes & tap notes — zero per-frame 65-child activeInHierarchy scans).
---   2. Never touches RectTransform.sizeDelta or RectTransform.rect (SpriteRenderer ignores sizeDelta;
---      computes height directly from SpriteRenderer.size or localScale).
---   3. Skips Body anchoredPosition completely when pivot.y == 0 (standard bottom-anchored V holds).
---   4. Caches pre-allocated Vector2/Vector3 cut values (v2_tailCut, v2_zero, per-note cachedCutVec)
---      so falling LNs allocate ZERO Vector2/Vector3 structs across frames!
---   5. Skips Transform.localScale reads on flat tracks with compensationOnScale == 0.
-do
+-- Zero-allocation hot path for IL2CPP/xLua (zero UnityEngine.*Wrap):
+--   1. Subscribes to NoteLayer.onAfterUpdate + List<T>._version to track active hold notes.
+--   2. Samples NoteLayer:CalculateDeltaY just twice per frame (pure doubles) to cull off-screen
+--      lookahead holds and compute hold heights with ZERO Vector2/Vector3 struct boxing!
+--   3. Checks PlayKeyTrackScaledObject once on note root (native V prefabs have root scale = 1
+--      even on 3D tilted tracks) so Transform.localScale is never boxed per frame.
+--   4. Drives UISpriteRect:UpdateSpriteSize() directly from pre-allocated sizeDelta constants
+--      (v2TailCut / v2Zero / cachedSdVec / cachedTpVec) -> ZERO per-frame Lua userdata/GC churn!
+-- Wrap in a local function so LnCutStandalone never consumes the host chunk's 200-local budget.
+local function installKeyBridgeLnCut()
     local lnCutPx=LN_CUT_PX
-    local prevInit,prevFinish=Init,OnFinish
+    local prevInit,prevRetry,prevInput,prevUpdate,prevFinish=Init,OnRetry,OnInput,Update,OnFinish
     local abs=math.abs
-    local unity,root,camera,widget,layer,screen,v2,v3,spriteType,simple
+    local unity,root,camera,widget,layer,screen,v2,v3,spriteType,uiRectType,scaledType,simple
     local vZero,vUp100,v2Zero,v2TailCut,v2BodyHalfCut
     local beforeCb,afterCb,afterUpdateCb
     local poolField,versionField,lastPool,lastVersion,lastChildCount
-    local hasScaleComp=true
+    local viewType,szuField,speedFactor=nil,nil,1.0
+    local laneDown,pendingRelease,hasPendingRelease={},{},false
+    local hasScaleComp,hasAffine,hasSeenInput=true,false,false
     local cache,activeHolds,saved={},{},{}
     local cachedCount,activeHoldCount,savedCount=0,0,0
     local lastW,lastH,cachedBaseCut,cachedTopY,cutTick=0,0,0,1e9,0
@@ -27,6 +29,10 @@ do
         for i=savedCount,1,-1 do
             local s=saved[i]
             saved[i]=nil
+            local hsr=s.headSr
+            if hsr and s.hidHead and (not safe or not hsr:Equals(nil)) then
+                hsr.enabled=true
+            end
             local bsr=s.bodySr
             if bsr and (not safe or not bsr:Equals(nil)) then
                 if s.hidBody then bsr.enabled=true end
@@ -34,6 +40,7 @@ do
                 if s.hasScale then s.bodyTr.localScale=s.bodyScale end
                 if s.hasSize then bsr.size=s.bodySize end
                 if s.hasBodyPos then s.bodyTr.anchoredPosition=s.bodyPos end
+                if s.syncUi and s.bodyUi then s.bodyUi:UpdateSpriteSize() end
             end
             local tsr=s.tailSr
             if tsr and (not safe or not tsr:Equals(nil)) then
@@ -47,7 +54,7 @@ do
     local function refreshMetrics()
         local w,h=screen.width,screen.height
         cutTick=cutTick+1
-        if w==lastW and h==lastH and cachedBaseCut>0 and cutTick<120 then
+        if w==lastW and h==lastH and cachedBaseCut>0 and cutTick<600 then
             return cachedBaseCut,cachedTopY
         end
         lastW,lastH,cutTick=w,h,0
@@ -91,6 +98,27 @@ do
         end
     end
 
+    local function readHoldTiming(e)
+        if not e.view or not szuField then return end
+        local carrier=szuField:GetValue(e.view)
+        if not carrier then return end
+        e.lane=(carrier.syf or 0)+1
+        if type(carrier.ikf)=='number' then
+            e.startMs,e.endMs=carrier.ikf,carrier.ikk
+        else
+            local nd=carrier.syd
+            e.startMs=nd and nd.start and nd.start.Offset or 0
+            e.endMs=(nd and nd['end']) and nd['end'].Offset or e.startMs
+        end
+        local gea,gef,hs=carrier.gea,carrier.gef,carrier.sya
+        if gea and gef and type(hs)=='number' and hs>0 then
+            local sy,ey=gea.displayY,gef.displayY
+            if type(sy)=='number' and type(ey)=='number' and ey>=sy then
+                e.startY,e.endY,e.hs,e.hasY=sy,ey,hs,true
+            end
+        end
+    end
+
     local function scanActiveHolds(force)
         local count=root.childCount
         if (not force) and versionField then
@@ -111,40 +139,60 @@ do
         end
         for i=cachedCount,count-1 do
             local tr=root:GetChild(i)
+            local headTr=tr:Find('Head')
             local bodyTr=tr:Find('Body')
             local tailTr=tr:Find('Tail')
+            local headSr=headTr and headTr:GetComponent(spriteType) or nil
             local bodySr=bodyTr and bodyTr:GetComponent(spriteType) or nil
             local tailSr=tailTr and tailTr:GetComponent(spriteType) or nil
-            local bodyZero=false
-            local bodySdZero=false
+            local bodyUi=(bodyTr and uiRectType) and bodyTr:GetComponent(uiRectType) or nil
+            local view=viewType and tr:GetComponent(viewType) or nil
+            local rootScaled=(hasScaleComp and scaledType and tr:GetComponent(scaledType)~=nil) or false
+            local bodyZero,bodySdZero=false,false
+            local origBp,origBpX,origBpY=nil,0,0
+            local origSd,origSdX,origSdY=nil,0,0
             if bodyTr then
                 local bp=bodyTr.anchoredPosition
-                bodyZero=(abs(bp.x)<0.001 and abs(bp.y)<0.001)
+                origBp,origBpX,origBpY=bp,bp.x,bp.y
+                bodyZero=(abs(origBpX)<0.001 and abs(origBpY)<0.001)
                 local bsd=bodyTr.sizeDelta
-                bodySdZero=(abs(bsd.x)<0.001 and abs(bsd.y)<0.001)
+                origSd,origSdX,origSdY=bsd,bsd.x,bsd.y
+                bodySdZero=(abs(origSdX)<0.001 and abs(origSdY)<0.001)
             end
             local tailZero=false
+            local origTp,origTpX,origTpY=nil,0,0
             if tailTr then
                 local tp=tailTr.anchoredPosition
-                tailZero=(abs(tp.x)<0.001 and abs(tp.y)<0.001)
+                origTp,origTpX,origTpY=tp,tp.x,tp.y
+                tailZero=(abs(origTpX)<0.001 and abs(origTpY)<0.001)
             end
             cache[i]={
                 tr=tr,
+                view=view,
+                rootScaled=rootScaled,
+                headSr=headSr,
                 bodyTr=bodyTr,
                 bodyGo=bodyTr and bodyTr.gameObject or nil,
                 bodySr=bodySr,
+                bodyUi=bodyUi,
                 bodyZero=bodyZero,
                 bodySdZero=bodySdZero,
+                origBp=origBp,origBpX=origBpX,origBpY=origBpY,
+                origSd=origSd,origSdX=origSdX,origSdY=origSdY,
                 bodyPivotY=bodyTr and bodyTr.pivot.y or 0,
                 tailTr=tailTr,
                 tailGo=tailTr and tailTr.gameObject or nil,
                 tailSr=tailSr,
                 tailZero=tailZero,
+                origTp=origTp,origTpX=origTpX,origTpY=origTpY,
+                wasActive=false,startMs=0,endMs=0,lane=1,wasHeld=false,everHeld=false,vanished=false,
+                hasY=false,startY=0,endY=0,hs=1,
                 sprite=nil,isSimple=false,spPivotY=0.5,ppuDivH=0,cachedBodySy=1,
                 lastOrigX=nil,lastOrigY=nil,lastOrigZ=nil,lastCutU=nil,cachedCutVec=nil,
-                lastSdX=nil,lastSdY=nil,lastSdCut=nil,cachedSdVec=nil,
-                lastBpX=nil,lastBpY=nil,lastBpShift=nil,cachedBpVec=nil,
-                rec={bodySr=bodySr,bodyTr=bodyTr,tailSr=tailSr,tailTr=tailTr}
+                lastSdCut=nil,cachedSdVec=nil,
+                lastBpShift=nil,cachedBpVec=nil,
+                lastTpCut=nil,cachedTpVec=nil,
+                rec={headSr=headSr,bodySr=bodySr,bodyTr=bodyTr,bodyUi=bodyUi,tailSr=tailSr,tailTr=tailTr}
             }
         end
         cachedCount=count
@@ -152,10 +200,31 @@ do
         local n=0
         for i=0,count-1 do
             local e=cache[i]
-            if e.bodySr and e.bodyGo.activeInHierarchy and e.bodySr.enabled then
+            if e.bodySr and e.bodyGo.activeInHierarchy and (e.bodySr.enabled or (e.tailSr and e.tailSr.enabled)) then
                 syncEntrySprite(e)
+                if not e.wasActive then
+                    e.wasActive=true
+                    e.wasHeld,e.everHeld,e.vanished=false,false,false
+                    e.startMs,e.endMs=0,0
+                    e.hasY=false
+                    if (not e.bodySdZero) and e.bodyTr then
+                        local bsd=e.bodyTr.sizeDelta
+                        e.origSd,e.origSdX,e.origSdY,e.lastSdCut=bsd,bsd.x,bsd.y,nil
+                    end
+                    if (not e.bodyZero) and e.bodyTr then
+                        local bp=e.bodyTr.anchoredPosition
+                        e.origBp,e.origBpX,e.origBpY,e.lastBpShift=bp,bp.x,bp.y,nil
+                    end
+                    if (not e.tailZero) and e.tailTr then
+                        local tp=e.tailTr.anchoredPosition
+                        e.origTp,e.origTpX,e.origTpY,e.lastTpCut=tp,tp.x,tp.y,nil
+                    end
+                    pcall(readHoldTiming,e)
+                end
                 n=n+1
                 activeHolds[n]=e
+            else
+                e.wasActive=false
             end
         end
         for i=n+1,activeHoldCount do activeHolds[i]=nil end
@@ -169,34 +238,80 @@ do
         if not afterUpdateCb then scanActiveHolds(true) end
         if activeHoldCount==0 then return end
 
+        local dy0,dScale,useFrameAff=0,0,false
+        if hasAffine then
+            dy0=layer:CalculateDeltaY(0,1,false)
+            local dy1=layer:CalculateDeltaY(632.5,1,false)
+            dScale=(dy1-dy0)/632.5
+            useFrameAff=(abs(dScale)>1e-6)
+        end
+
         for idx=1,activeHoldCount do
             local e=activeHolds[idx]
             local tr=e.tr
-            -- Skip pooled future holds completely above the top of the viewport.
-            if tr.localPosition.y<=topY then
+            local useAff=useFrameAff and e.hasY
+            local hDy,tDy=0,0
+            if useAff then
+                hDy=(dy0+dScale*e.startY)*e.hs
+                if hDy>1200 then goto nextHold end
+                tDy=(dy0+dScale*e.endY)*e.hs
+                if tDy<-450 then goto nextHold end
+            else
+                if tr.localPosition.y>topY then goto nextHold end
+            end
+
+            local headSr=e.headSr
+            local bodyTr,bodySr=e.bodyTr,e.bodySr
+            local tailTr,tailSr=e.tailTr,e.tailSr
+            local rec=e.rec
+            rec.hidHead=false
+            rec.hidBody=false
+            rec.hidTail=false
+            rec.hasDelta=false
+            rec.hasScale=false
+            rec.hasSize=false
+            rec.hasBodyPos=false
+            rec.hasTailPos=false
+            rec.syncUi=false
+
+            if e.vanished then
+                if headSr and headSr.enabled then headSr.enabled=false; rec.hidHead=true end
+                if bodySr and bodySr.enabled then bodySr.enabled=false; rec.hidBody=true end
+                if tailSr and tailSr.enabled then tailSr.enabled=false; rec.hidTail=true end
+                savedCount=savedCount+1
+                saved[savedCount]=rec
+            else
                 local noteSy=1
-                if hasScaleComp then
+                if e.rootScaled then
                     noteSy=abs(tr.localScale.y)
                     if noteSy<0.0001 then noteSy=1 end
                 end
                 local cutUnits=(noteSy==1) and baseCut or (baseCut/noteSy)
-                local bodyTr,bodySr=e.bodyTr,e.bodySr
-                local tailTr,tailSr=e.tailTr,e.tailSr
-                local rec=e.rec
-                rec.hidBody=false
-                rec.hidTail=false
-                rec.hasDelta=false
-                rec.hasScale=false
-                rec.hasSize=false
-                rec.hasBodyPos=false
-                rec.hasTailPos=false
 
                 local hideAll=false
-                local effPy=e.spPivotY
-                if e.isSimple then
+                local usedUiFast=false
+                if (not e.isSimple) and e.bodyUi and useAff then
+                    -- Zero-allocation fast path: pure float height check + UISpriteRect C++ sync
+                    usedUiFast=true
+                    local tDist=widget:GetNoteDistanceFromDeltaY(tDy,true)
+                    if hDy>0 then
+                        local hDist=widget:GetNoteDistanceFromDeltaY(hDy,true)
+                        if (tDist-hDist)<=cutUnits+0.05 then hideAll=true end
+                    elseif tDist<=cutUnits+20 then
+                        local hDistRaw=widget:GetNoteDistanceFromDeltaY(hDy,true)
+                        if (tDist-hDistRaw)<=cutUnits+0.05 then
+                            hideAll=true
+                        elseif e.wasHeld then
+                            if tDist<=cutUnits+0.05 then hideAll=true end
+                        elseif not hasSeenInput then
+                            -- AutoPlay fallback only during the final ~80ms of a hold
+                            local cur=bodySr.size
+                            if cur.y<=(cutUnits/e.cachedBodySy)+0.0005 then hideAll=true end
+                        end
+                    end
+                elseif e.isSimple then
                     if e.ppuDivH>0 then
                         local sc=bodyTr.localScale
-                        if sc.y<0 then effPy=1-effPy end
                         local h=abs(sc.y)/e.ppuDivH
                         if h<=cutUnits+0.05 then
                             hideAll=true
@@ -238,12 +353,11 @@ do
                         rec.bodyDelta,rec.hasDelta=v2Zero,true
                         bodyTr.sizeDelta=v2TailCut
                     else
-                        local sd=bodyTr.sizeDelta
-                        if e.lastSdX~=sd.x or e.lastSdY~=sd.y or e.lastSdCut~=cutUnits then
-                            e.lastSdX,e.lastSdY,e.lastSdCut=sd.x,sd.y,cutUnits
-                            e.cachedSdVec=v2(sd.x,sd.y-cutUnits)
+                        if e.lastSdCut~=cutUnits or not e.cachedSdVec then
+                            e.lastSdCut=cutUnits
+                            e.cachedSdVec=v2(e.origSdX,e.origSdY-cutUnits)
                         end
-                        rec.bodyDelta,rec.hasDelta=sd,true
+                        rec.bodyDelta,rec.hasDelta=e.origSd,true
                         bodyTr.sizeDelta=e.cachedSdVec
                     end
                     local bodyShift=cutUnits*e.bodyPivotY
@@ -252,29 +366,36 @@ do
                             rec.bodyPos,rec.hasBodyPos=v2Zero,true
                             bodyTr.anchoredPosition=v2BodyHalfCut
                         else
-                            local p=bodyTr.anchoredPosition
-                            if e.lastBpX~=p.x or e.lastBpY~=p.y or e.lastBpShift~=bodyShift then
-                                e.lastBpX,e.lastBpY,e.lastBpShift=p.x,p.y,bodyShift
-                                e.cachedBpVec=v2(p.x,p.y-bodyShift)
+                            if e.lastBpShift~=bodyShift or not e.cachedBpVec then
+                                e.lastBpShift=bodyShift
+                                e.cachedBpVec=v2(e.origBpX,e.origBpY-bodyShift)
                             end
-                            rec.bodyPos,rec.hasBodyPos=p,true
+                            rec.bodyPos,rec.hasBodyPos=e.origBp,true
                             bodyTr.anchoredPosition=e.cachedBpVec
                         end
+                    end
+                    if usedUiFast then
+                        e.bodyUi:UpdateSpriteSize()
+                        rec.syncUi=true
                     end
                     if tailTr and tailSr then
                         if e.tailZero and noteSy==1 and v2TailCut then
                             rec.tailPos,rec.hasTailPos=v2Zero,true
                             tailTr.anchoredPosition=v2TailCut
                         else
-                            local tp=tailTr.anchoredPosition
-                            rec.tailPos,rec.hasTailPos=tp,true
-                            tailTr.anchoredPosition=v2(tp.x,tp.y-cutUnits)
+                            if e.lastTpCut~=cutUnits or not e.cachedTpVec then
+                                e.lastTpCut=cutUnits
+                                e.cachedTpVec=v2(e.origTpX,e.origTpY-cutUnits)
+                            end
+                            rec.tailPos,rec.hasTailPos=e.origTp,true
+                            tailTr.anchoredPosition=e.cachedTpVec
                         end
                     end
                 end
                 savedCount=savedCount+1
                 saved[savedCount]=rec
             end
+            ::nextHold::
         end
     end
 
@@ -295,6 +416,9 @@ do
         cachedCount,activeHoldCount,savedCount=0,0,0
         lastW,lastH,cachedBaseCut,cachedTopY,cutTick,lastTailCutUnits=0,0,0,1e9,0,-1
         poolField,versionField,lastPool,lastVersion,lastChildCount=nil,nil,nil,nil,nil
+        viewType,szuField,uiRectType,scaledType=nil,nil,nil,nil
+        hasAffine,hasSeenInput=false,false
+        laneDown,pendingRelease,hasPendingRelease={},{},false
         root,camera,widget,layer,screen=nil,nil,nil,nil,nil
     end
 
@@ -316,7 +440,34 @@ do
             v2,v3=unity.Vector2,unity.Vector3
             vZero,vUp100,v2Zero=v3(0,0,0),v3(0,100,0),v2(0,0)
             spriteType=typeof(unity.SpriteRenderer)
+            pcall(function() uiRectType=typeof(CS.Malody.UI.UISpriteRect) end)
+            pcall(function() scaledType=typeof(CS.Malody.Scene.Play.PlayKeyTrackScaledObject) end)
             simple=unity.SpriteDrawMode.Simple
+            speedFactor=1.0
+            pcall(function()
+                local oks,sp=pcall(function() return Game:PlayMeta('speed') end)
+                if oks and type(sp)=='number' and sp>0.1 and sp<=4.0 then
+                    speedFactor=math.floor(sp*10000+0.5)/10000
+                else
+                    local okm,mb=pcall(function() return Game:PlayMeta('mod') end)
+                    if okm and mb then
+                        if (mb & 32)~=0 then speedFactor=1.5
+                        elseif (mb & 16)~=0 then speedFactor=1.2
+                        elseif (mb & 256)~=0 then speedFactor=0.8 end
+                    end
+                end
+            end)
+            pcall(function()
+                viewType=typeof(CS.Malody.Scene.Play.Note.PlayNoteKey)
+                if viewType then
+                    local flags=CS.System.Reflection.BindingFlags.__CastFrom(52)
+                    local tp=viewType
+                    while tp and not szuField do
+                        szuField=tp:GetField('szu',flags)
+                        tp=tp.BaseType
+                    end
+                end
+            end)
             local go=unity.GameObject.Find('RootPlay/Track 3D/Track Scale/Track Rect/Track Anchor/Track/Content/Notes')
             local eye=unity.GameObject.Find('RootPlay/Camera')
             if not go or not eye then return end
@@ -358,6 +509,7 @@ do
                     layer.onAfterUpdate:AddListener(afterUpdateCb)
                 end
             end)
+            hasAffine=(layer~=nil and layer.CalculateDeltaY~=nil and widget~=nil and widget.GetNoteDistanceFromDeltaY~=nil)
             beforeCb=function(c)
                 if c==camera then
                     if savedCount>0 then restoreCut(false) end
@@ -375,8 +527,66 @@ do
         if not ok then Game:Log('KeyBridge LN cut: '..tostring(err)) end
     end
 
+    function OnInput(...)
+        if prevInput then prevInput(...) end
+        if lnCutPx<=0.5 then return end
+        hasSeenInput=true
+        if activeHoldCount==0 then return end
+        local ev=Game:InputEvent()
+        if not ev then return end
+        local typ,col=ev:Type(),ev:HitX()
+        if not col or col<1 then return end
+        if typ==1 then
+            laneDown[col]=true
+            local nowMs=Game:Time()
+            for idx=1,activeHoldCount do
+                local e=activeHolds[idx]
+                if e.lane==col and (not e.vanished) and e.endMs>e.startMs and nowMs>=e.startMs-200 and nowMs<=e.endMs+400 then
+                    e.wasHeld=true
+                    e.everHeld=true
+                end
+            end
+        elseif typ==3 then
+            laneDown[col]=false
+            pendingRelease[col]=Game:Time()
+            hasPendingRelease=true
+        end
+    end
+
+    function Update(...)
+        if prevUpdate then prevUpdate(...) end
+        if not hasPendingRelease then return end
+        hasPendingRelease=false
+        local fn=_kbOsuHoldInfo
+        for col,relMs in pairs(pendingRelease) do
+            pendingRelease[col]=nil
+            for idx=1,activeHoldCount do
+                local e=activeHolds[idx]
+                if e.lane==col and (not e.vanished) and e.endMs>e.startMs and (e.wasHeld or (e.everHeld and fn)) then
+                    local dismiss=fn and fn(col,e.startMs,e.endMs,relMs,false)
+                    if dismiss==nil then dismiss=(e.endMs-relMs)<=240*speedFactor end
+                    if dismiss then
+                        e.vanished=true
+                    else
+                        e.wasHeld=false
+                    end
+                end
+            end
+        end
+    end
+
+    function OnRetry(...)
+        if prevRetry then prevRetry(...) end
+        laneDown,pendingRelease,hasPendingRelease={},{},false
+        for i=0,cachedCount-1 do
+            local e=cache[i]
+            if e then e.wasActive,e.wasHeld,e.everHeld,e.vanished,e.hasY=false,false,false,false,false end
+        end
+    end
+
     function OnFinish(...)
         detach()
         if prevFinish then return prevFinish(...) end
     end
 end
+installKeyBridgeLnCut()

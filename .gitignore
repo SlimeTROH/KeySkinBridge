@@ -4,6 +4,7 @@ bin/
 obj/
 *.exe
 *.zip
+!src/OsuJudgePresets.zip
 *.msz
 *.msp
 *.osk

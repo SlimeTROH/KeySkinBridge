@@ -147,14 +147,7 @@ namespace KeySkin
                 SourceLnCutPx=ClampV(sc,0,300);
             EffectiveLnCutPx=lnCutPx.HasValue?ClampV(lnCutPx.Value,0,300):SourceLnCutPx;
             if(for4xRuntime && EffectiveLnCutPx>0.5)
-            {
-                if(SourceLnCutPx>0.5)
-                    Warn(!lnCutPx.HasValue
-                        ?"检测到源皮肤自带投机取巧（约 "+Num(SourceLnCutPx)+" px），已在 4.x 中通过固定尺寸尾帽遮罩精确保留。"
-                        :"检测到源皮肤自带投机取巧（约 "+Num(SourceLnCutPx)+" px），已按设定调整为 "+Num(EffectiveLnCutPx)+" px（未叠加）。");
-                else
-                    Warn("Malody 4.x 已启用固定像素投机取巧（缩短 "+Num(EffectiveLnCutPx)+" px，保留原面身与面尾形状，不半空出现不变形）。");
-            }
+                Warn("4.x 仅保存面尾缩短参数 "+Num(EffectiveLnCutPx)+" px 供再次转换，游戏内不裁切。");
             if(Script.Length!=0) Warn(IsBridge?"检测到历史正转脚本，提取可识别的几何和参数。已经烘焙的图像与脚本逻辑无法完整逆推。":
                 "皮肤含 Lua，仅静态读取布局和可识别的绑定。脚本自绘、动态调参和游戏事件无法完全移植。");
             ThreeD=Angle!=0;

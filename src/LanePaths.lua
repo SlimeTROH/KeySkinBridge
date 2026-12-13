@@ -10,13 +10,13 @@ do
     local plane=SOURCE_PLANE
     local sourceWidth,sourceHeight=SOURCE_WIDTH,720
     local lnCutPx=LN_CUT_PX
-    local prevInit,prevUpdate,prevFinish=Init,Update,OnFinish
+    local prevInit,prevInput,prevUpdate,prevFinish=Init,OnInput,Update,OnFinish
     local root,camera,widget,spriteType,rectType,simple,v2,v3,quat,items,ready
     local listener
     local x0,y0,unitsX,unitsY
-    local layer,viewType,flags,fields
-    local rayBase,rayFar,zero,world,viewMatrix,projectionMatrix
-    local lastWidth,lastHeight,viewport
+    local layer,viewType,flags,fields,holdSpeed,holdRel
+    local rayBase,rayFar,zero,tmpV2,tmpV3,world,viewMatrix,projectionMatrix
+    local lastWidth,lastHeight,viewport,camTick,camWarmup
     local axes={}
     local taper=false
     for _,path in ipairs(paths) do
@@ -57,14 +57,31 @@ do
         rectType=typeof(CS.Malody.UI.UISpriteRect)
         v2,v3,quat=unity.Vector2,unity.Vector3,unity.Quaternion
         zero=v3(0,0,1)
+        tmpV2,tmpV3=v2(0,0),v3(0,0,1)
         viewport=unity.Screen
         world,viewMatrix,projectionMatrix=nil,nil,nil
+        camTick,camWarmup=0,0
         layer=root:GetComponent(typeof(CS.Malody.Play.NoteLayer))
         if plane then assert(layer,'Key NoteLayer') end
         viewType=typeof(CS.Malody.Scene.Play.Note.PlayNoteKey)
         flags=CS.System.Reflection.BindingFlags.__CastFrom(52)
         fields={}
         items={}
+        holdRel={pending={},dirty=false}
+        holdSpeed=1.0
+        pcall(function()
+            local oks,sp=pcall(function() return Game:PlayMeta('speed') end)
+            if oks and type(sp)=='number' and sp>0.1 and sp<=4.0 then
+                holdSpeed=math.floor(sp*10000+0.5)/10000
+            else
+                local okm,mb=pcall(function() return Game:PlayMeta('mod') end)
+                if okm and mb then
+                    if (mb & 32)~=0 then holdSpeed=1.5
+                    elseif (mb & 16)~=0 then holdSpeed=1.2
+                    elseif (mb & 256)~=0 then holdSpeed=0.8 end
+                end
+            end
+        end)
         return camera~=nil and widget~=nil
     end
     local function surface(note,name)
@@ -77,7 +94,8 @@ do
         local r=rect.rect
         if math.abs(r.width-w)+math.abs(r.height-h)>.02 then
             local d=rect.sizeDelta
-            rect.sizeDelta=v2(d.x+w-r.width,d.y+h-r.height)
+            tmpV2.x,tmpV2.y=d.x+w-r.width,d.y+h-r.height
+            rect.sizeDelta=tmpV2
             if part.sizer then part.sizer:UpdateSpriteSize() end
         end
         -- V's skinned heads also write SpriteRenderer.size independently of
@@ -85,14 +103,24 @@ do
         local sr=part.renderer
         if not sr or not sr.sprite then return end
         if sr.drawMode==simple then
-            local pixels,ppu=sr.sprite.rect,sr.sprite.pixelsPerUnit
-            if pixels.width>0 and pixels.height>0 then rect.localScale=v3(w*ppu/pixels.width,h*ppu/pixels.height,1) end
+            if not visible then
+                rect.localScale=zero
+            else
+                local pixels,ppu=sr.sprite.rect,sr.sprite.pixelsPerUnit
+                if pixels.width>0 and pixels.height>0 then
+                    tmpV3.x,tmpV3.y,tmpV3.z=w*ppu/pixels.width,h*ppu/pixels.height,1
+                    rect.localScale=tmpV3
+                end
+            end
         else
             local scale=rect.localScale
             if math.abs(scale.x)<.00001 or math.abs(scale.y)<.00001 then return end
             local sw,sh=w/math.abs(scale.x),h/math.abs(scale.y)
             local current=sr.size
-            if math.abs(current.x-sw)+math.abs(current.y-sh)>.00001 then sr.size=v2(sw,sh) end
+            if math.abs(current.x-sw)+math.abs(current.y-sh)>.00001 then
+                tmpV2.x,tmpV2.y=sw,sh
+                sr.size=tmpV2
+            end
         end
     end
     local function field(obj,key)
@@ -104,19 +132,37 @@ do
         end
         return f:GetValue(obj)
     end
-    local function times(item,nativeHead,nativeTail,travel)
-        if travel then return nativeHead/travel,nativeTail/travel end
+    local function times(item,nativeHead,nativeTail,travel,base,scale)
+        if travel and nativeHead then return nativeHead/travel,(nativeTail or nativeHead)/travel end
+        if base and item.start and item.hs then
+            local hs=item.hs
+            local head=(base+scale*item.start)*hs
+            if not item.hold then return head,head end
+            local tail=(base+scale*(item.finish or item.start))*hs
+            -- Only inspect PlayNoteHoldRuntime (cpx) when head approaches/crosses the hit line,
+            -- where V freezes/shortens headY. Higher notes always have headY == item.start.
+            if head<=.20 and tail>=-.50 and item.view then
+                local cpx=field(item.view,'cpx')
+                if cpx then
+                    local hy=cpx.headY
+                    if hy and hy~=item.start then
+                        head=(base+scale*hy)*hs
+                    end
+                end
+            end
+            return head,tail
+        end
         local view=item.view
         local carrier=view and field(view,'szu')
         if not carrier then return nil end
-        local speed=field(carrier,'sya')
-        local start=field(carrier,'gea').displayY
+        local speed=carrier.sya or field(carrier,'sya')
+        local start=(carrier.gea or field(carrier,'gea')).displayY
         local finish=start
-        if field(view,'ces') then
+        if item.hold==true or (item.hold==nil and field(view,'ces')) then
             -- PlayNoteKey.UpdateObject reads the shortened/frozen head from
             -- the hold runtime, then calculates delta Y before camera scaling.
             start=field(view,'cpx').headY
-            finish=field(carrier,'gef').displayY
+            finish=(carrier.gef or field(carrier,'gef')).displayY
         end
         local head=layer:CalculateDeltaY(start,speed,false)/632.5
         if finish==start then return head,head end
@@ -220,43 +266,94 @@ do
     end
     local function endSprite(part,x,y,w,h,carrierX,carrierY,visible,stable)
         if not part then return end
-        -- Cache the anchor offsets and scale from the first visible frame.
-        if not stable or not part.fixed then
+        if not visible then w,h=0,0 end
+        -- Cache the anchor offsets and scale on the first frame (even if hidden/cut
+        -- on frame 1 so short cut LNs still use the zero-allocation fast path).
+        if not stable or (not part.fixed and not part.simpleScale) then
             size(part,w,h,visible)
-            part.w,part.h=visible and w or nil,h
+            part.w,part.h=w,h
+            part.fixed,part.simpleScale=nil,nil
             local sr=part.renderer
-            part.fixed=visible and sr and sr.sprite and sr.drawMode~=simple and sr.size
-            if part.fixed then
-                local d,scale=part.rect.sizeDelta,part.rect.localScale
-                part.delta=d
-                part.dx,part.dy=d.x-w,d.y-h
-                part.sx,part.sy=math.abs(scale.x),math.abs(scale.y)
-                if part.sx<.00001 or part.sy<.00001 then part.fixed=nil end
+            local sp=sr and sr.sprite
+            if sp then
+                if sr.drawMode==simple then
+                    local pixels,ppu=sp.rect,sp.pixelsPerUnit
+                    if pixels.width>0 and pixels.height>0 then
+                        part.simpleScale=true
+                        part.simpFx,part.simpFy=ppu/pixels.width,ppu/pixels.height
+                    end
+                else
+                    local d,scale=part.rect.sizeDelta,part.rect.localScale
+                    local sx,sy=math.abs(scale.x),math.abs(scale.y)
+                    if sx>=.00001 and sy>=.00001 then
+                        part.dx,part.dy=d.x-w,d.y-h
+                        part.sx,part.sy=sx,sy
+                        part.delta=d
+                        part.fixed=sr.size
+                    end
+                end
+            end
+        elseif part.simpleScale then
+            if part.w~=w or part.h~=h then
+                if not visible then
+                    part.rect.localScale=zero
+                else
+                    tmpV3.x,tmpV3.y,tmpV3.z=w*part.simpFx,h*part.simpFy,1
+                    part.rect.localScale=tmpV3
+                end
+                part.w,part.h=w,h
             end
         else
             -- Key resets the rectangle, then UISpriteRect reads it again
             -- in OnWillRenderObject. Reapply both cached values together.
-            if part.w~=w or part.h~=h or not visible then
-                if not visible then w,h=0,0 end
-                part.delta=v2(part.dx+w,part.dy+h)
-                part.fixed=v2(w/part.sx,h/part.sy)
+            if part.w~=w or part.h~=h then
+                part.delta.x,part.delta.y=part.dx+w,part.dy+h
+                part.fixed.x,part.fixed.y=w/part.sx,h/part.sy
                 part.w,part.h=w,h
             end
             part.rect.sizeDelta=part.delta
             part.renderer.size=part.fixed
         end
+        if not visible then return end
         local ax,ay=x-carrierX,y-carrierY
-        if not stable or part.ax~=ax or part.ay~=ay then
+        if not stable or not part.ax or math.abs(part.ax-ax)>.001 or math.abs(part.ay-ay)>.001 then
             part.ax,part.ay=ax,ay
-            part.rect.anchoredPosition=v2(ax,ay)
+            tmpV2.x,tmpV2.y=ax,ay
+            part.rect.anchoredPosition=tmpV2
         end
     end
-    local function drawNote(item,path,travel,lane,near,far,stable,pos)
+    local function initLaneHoldTiming(item,lane)
+        if lnCutPx<=0.5 or item.holdTimingReady then return end
+        item.holdTimingReady=true
+        item.holdLane=lane
+        item.holdStartMs,item.holdEndMs=0,0
+        item.wasHeld,item.everHeld,item.vanished=false,false,false
+        local view=item.view
+        if not view then return end
+        local okc,carrier=pcall(field,view,'szu')
+        if not okc or not carrier then return end
+        pcall(function()
+            if type(carrier.ikf)=='number' then
+                item.holdStartMs,item.holdEndMs=carrier.ikf,carrier.ikk
+            else
+                local nd=carrier.syd
+                item.holdStartMs=nd and nd.start and nd.start.Offset or 0
+                item.holdEndMs=(nd and nd['end']) and nd['end'].Offset or item.holdStartMs
+            end
+        end)
+    end
+
+    local function drawNote(item,path,travel,lane,near,far,stable,pos,base,scale)
         local note=item.note
-        local t,ft=times(item,near,far,travel)
+        local t,ft=times(item,near,far,travel,base,scale)
         item.geometry=nil
         if not t then return end
-        local body=item.body and item.hold~=false and item.body.go.activeInHierarchy
+        item.t=t
+        local body=false
+        if item.body and item.hold~=false then
+            if stable and item.bodyActive~=nil then body=item.bodyActive
+            else body=item.body.go.activeInHierarchy; item.bodyActive=body end
+        end
         local enabled=body and item.body.renderer and item.body.renderer.enabled
         local hold=enabled
         if item.hold~=nil then hold=item.hold
@@ -264,8 +361,10 @@ do
         item.isHold=hold
         local head=sourceCap(path,t,hold and path[11] or nil,item.first)
         local hasTail=body and enabled~=false or hold
-        local visFt,cutHidden=ft,false
-        if hasTail and lnCutPx>0 and path.len and path.len>1 then
+        if hasTail and lnCutPx>0.5 and not item.holdTimingReady then initLaneHoldTiming(item,lane) end
+        local vanished=hasTail and lnCutPx>0.5 and item.vanished==true or false
+        local visFt,cutHidden=ft,vanished
+        if hasTail and (not vanished) and lnCutPx>0 and path.len and path.len>1 then
             local cutT=lnCutPx/path.len
             if ft-cutT<=t+.0002 then
                 visFt,cutHidden=t,true
@@ -285,12 +384,20 @@ do
                 tail[5]=extra
             end
         end
-        pos=pos or note.localPosition
         local owner=item.owner
-        owner.x,owner.y,owner.z=pos.x,pos.y,pos.z
-        local visible=t<=1
+        if pos then
+            owner.x,owner.y,owner.z=pos.x,pos.y,pos.z
+        elseif stable and item.lpMatchesNear and near~=nil then
+            owner.x,owner.y,owner.z=item.cx,near,item.cz
+        else
+            local lp=note.localPosition
+            owner.x,owner.y,owner.z=lp.x,lp.y,lp.z
+            item.cx,item.cz=lp.x,lp.z
+            if near~=nil then item.lpMatchesNear=(math.abs(lp.y-near)<.01) end
+        end
+        local visible=(not vanished) and (t<=1)
         local managedBody=enabled and projectBody and projectBody[lane]
-        item.visible,item.lane=visible,lane
+        item.visible,item.lane,item.bodyEnabled=visible,lane,enabled
         if hasTail or plane then item.geometry=true end
         if plane and projectCaps and visible then
             -- Projected sprites own the four corners. Do not resize the hidden
@@ -300,6 +407,7 @@ do
             end
             if not hasTail or managedBody then return end
         end
+        if near==nil then near=note.offsetMin.y end
         local hx,hy,hw,hh=project(head)
         local showHead=visible and hx~=nil
         if not hx then hx,hy,hw,hh=0,0,0,0 end
@@ -309,7 +417,8 @@ do
         local tx,ty,tw,th=project(tail)
         local showTail=visible and not cutHidden and tx~=nil
         if not tx then tx,ty,tw,th=0,0,0,0 end
-        endSprite(item.tail,tx,ty,tw,th,cx,far,showTail,stable)
+        if showTail and far==nil then far=note.offsetMax.y end
+        endSprite(item.tail,tx,ty,tw,th,cx,far or near,showTail,stable)
         if body and visible and legacyBodies and legacyBodies[lane] and legacyLaneBody then
             if legacyLaneBody(note,lane,head,tail,item.map,not cutHidden,legacyDepthBand,item.body) then return end
         end
@@ -317,10 +426,12 @@ do
             local dx,dy=tx-hx,ty-hy
             local bw,bh=(hw+tw)*.5,cutHidden and 0 or math.sqrt(dx*dx+dy*dy)
             endSprite(item.body,hx,hy,bw,bh,cx,near,showHead and showTail,stable)
-            local ang=-math.deg(math.atan(dx,dy))
-            if item.bodyAngle~=ang then
-                item.bodyAngle=ang
-                item.body.rect.localRotation=quat.Euler(0,0,ang)
+            if showHead and showTail then
+                local ang=-math.deg(math.atan(dx,dy))
+                if item.bodyAngle~=ang then
+                    item.bodyAngle=ang
+                    item.body.rect.localRotation=quat.Euler(0,0,ang)
+                end
             end
         end
     end
@@ -339,7 +450,8 @@ do
     local function resetPool()
         for _,item in pairs(items or {}) do
             if item.scale and not item.note:Equals(nil) then unpark(item) end
-            item.data,item.geometry=nil,nil
+            item.data,item.geometry,item.lastHoldCarrier=nil,nil,nil
+            item.wasHeld,item.everHeld,item.vanished=false,false,false
         end
         visibleCount=0
     end
@@ -357,32 +469,67 @@ do
         if not p then unpark(item);item.data=nil;return end
         item.hold=entry and entry.hold
         if entry and not same then
-            item.data,item.start=entry.note,nil
+            if item.scale then unpark(item) end
+            item.data,item.start,item.finish,item.bodyActive,item.lpMatchesNear=entry.note,nil,nil,nil,nil
+            item.holdTimingReady,item.wasHeld,item.everHeld,item.vanished=false,false,false,false
             -- CalculateDeltaYUnscaled uses (displayY-currentY)*hs. Sample
             -- the layer's affine map just twice per frame. Never box an
             -- offset vector for the bulk of V's multi-second lookahead.
             local carrier=base and entry.note and entry.view and field(entry.view,'szu')
             if carrier then
-                item.start=field(carrier,'gea').displayY
-                item.hs=field(carrier,'sya')
+                local gea=carrier.gea or field(carrier,'gea')
+                item.start=gea and gea.displayY or nil
+                item.hs=carrier.sya or field(carrier,'sya')
+                if entry.hold then
+                    local gef=carrier.gef or field(carrier,'gef')
+                    item.finish=gef and gef.displayY or item.start
+                    if lnCutPx>0.5 then
+                        item.holdTimingReady=true
+                        item.holdLane=lane
+                        if type(carrier.ikf)=='number' then
+                            item.holdStartMs,item.holdEndMs=carrier.ikf,carrier.ikk
+                        else
+                            local nd=carrier.syd
+                            item.holdStartMs=nd and nd.start and nd.start.Offset or 0
+                            item.holdEndMs=(nd and nd['end']) and nd['end'].Offset or item.holdStartMs
+                        end
+                    end
+                else
+                    item.finish=item.start
+                end
             end
         end
-        local near,pos
+        local near,far,pos
         local future=base and item.start and item.hs>0 and (base+scale*item.start)*item.hs>1.002
+        local past=base and item.finish and item.hs>0 and (base+scale*item.finish)*item.hs<-0.85
+        if entry and (future or past) then
+            if not item.scale then item.scale=note.localScale;note.localScale=zero end
+            return
+        end
+        if (not entry) and (future or past) then
+            if not item.scale then item.scale=note.localScale;note.localScale=zero end
+            return
+        end
         if not future then
-            if item.hold==false and travel then
+            if item.hold==false then
                 -- V's tap carrier is a zero-height rect. One localPosition
                 -- read supplies both the scroll distance and its origin.
-                pos=note.localPosition
-                near=pos.y
-            else near=note.offsetMin.y end
+                if not (plane and projectCaps) or travel then
+                    pos=note.localPosition
+                    near=pos.y
+                    far=near
+                end
+            elseif travel or not (plane and projectCaps) then
+                near=note.offsetMin.y
+            end
         end
-        if entry and (future or travel and near>travel) then
+        if entry and travel and near and near>travel then
             if not item.scale then item.scale=note.localScale;note.localScale=zero end
             return
         end
         if item.scale then unpark(item);same=false end
-        drawNote(item,p,travel,lane,near,item.hold==false and near or note.offsetMax.y,same and not plane,pos)
+        if travel and item.hold~=false then far=note.offsetMax.y end
+        drawNote(item,p,travel,lane,near,far,same and not plane,pos,base,scale)
         if item.visible then
             visibleCount=visibleCount+1
             visibleNotes[visibleCount]=item
@@ -391,14 +538,25 @@ do
     local function refreshCamera()
         -- Changing the note pool does not invalidate the camera. Refresh
         -- on a real transform, viewport or projection change only.
+        -- Throttle Matrix4x4 reads after warmup to avoid 3x64B C# boxing per frame.
+        local width,height=viewport.width,viewport.height
+        if world and viewMatrix and projectionMatrix and lastWidth==width and lastHeight==height then
+            if camWarmup>=30 then
+                camTick=camTick+1
+                if camTick<60 then return true end
+                camTick=0
+            else
+                camWarmup=camWarmup+1
+            end
+        end
         local w=root.localToWorldMatrix
         if w then
             local v,p=camera.worldToCameraMatrix,camera.projectionMatrix
-            local width,height=viewport.width,viewport.height
             if world and viewMatrix and projectionMatrix and lastWidth==width and lastHeight==height and
                 world:Equals(w) and viewMatrix:Equals(v) and projectionMatrix:Equals(p) then return true end
             lastWidth,lastHeight=width,height
             world,viewMatrix,projectionMatrix=w,v,p
+            camTick=0
         end
         local z=camera:WorldToViewportPoint(root.position).z
         if plane or taper and projectBody then
@@ -428,9 +586,12 @@ do
         -- 0x5AC343..0x5AC3A8 sets the source scroll window to 632.5 /
         -- speed. The V carrier already incorporates the player's speed and SV.
         local count=root.childCount
-        local active=notePool.root==root and notePool.count==count and notePool.items or nil
+        if notePool.root==root and notePool.count~=count and notePool.sync then
+            pcall(notePool.sync)
+        end
+        local active=notePool.root==root and notePool.items or nil
         local base,scale
-        if active and layer and layer.CalculateDeltaY then
+        if layer and layer.CalculateDeltaY then
             base=layer:CalculateDeltaY(0,1,false)/632.5
             scale=(layer:CalculateDeltaY(632.5,1,false)/632.5-base)/632.5
         end
@@ -439,8 +600,10 @@ do
             local note=entry and entry.tr or root:GetChild(i)
             if entry and entry.active or not entry and note.gameObject.activeInHierarchy then
                 visit(i,note,entry,travel,base,scale)
-            elseif items[i] and items[i].data then
+            elseif items[i] and (items[i].data or items[i].scale) then
+                unpark(items[i])
                 items[i].geometry,items[i].data=nil,nil
+                items[i].holdTimingReady,items[i].vanished,items[i].wasHeld,items[i].everHeld=false,false,false,false
             end
         end
     end
@@ -486,13 +649,50 @@ do
         end)
         if not registered then Game:Log('KeyBridge camera hook: '..tostring(err)) end
     end
+    function OnInput(...)
+        if prevInput then prevInput(...) end
+        if (not ready) or lnCutPx<=0.5 or not items then return end
+        local ev=Game:InputEvent()
+        if not ev then return end
+        local typ,col=ev:Type(),ev:HitX()
+        if not col or col<1 then return end
+        if typ==1 then
+            local nowMs=Game:Time()
+            for _,item in pairs(items) do
+                if item.holdTimingReady and item.holdLane==col and (not item.vanished) and item.holdEndMs>item.holdStartMs and nowMs>=item.holdStartMs-200 and nowMs<=item.holdEndMs+400 then
+                    item.wasHeld=true
+                    item.everHeld=true
+                end
+            end
+        elseif typ==3 and holdRel then
+            holdRel.pending[col]=Game:Time()
+            holdRel.dirty=true
+        end
+    end
     function Update()
         if prevUpdate then prevUpdate() end
+        if holdRel and holdRel.dirty then
+            holdRel.dirty=false
+            local fn=_kbOsuHoldInfo
+            for col,relMs in pairs(holdRel.pending) do
+                holdRel.pending[col]=nil
+                if items then
+                    for _,item in pairs(items) do
+                        if item.holdTimingReady and item.holdLane==col and (not item.vanished) and item.holdEndMs>item.holdStartMs and (item.wasHeld or (item.everHeld and fn)) then
+                            local dismiss=fn and fn(col,item.holdStartMs,item.holdEndMs,relMs,false)
+                            if dismiss==nil then dismiss=(item.holdEndMs-relMs)<=240*holdSpeed end
+                            if dismiss then item.vanished=true else item.wasHeld=false end
+                        end
+                    end
+                end
+            end
+        end
         if not listener then draw() end
     end
     local prevRetry=OnRetry
     function OnRetry(...)
         resetPool()
+        if holdRel then holdRel.pending,holdRel.dirty={},false end
         if prevRetry then return prevRetry(...) end
     end
     function OnFinish(...)

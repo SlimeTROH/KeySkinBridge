@@ -39,6 +39,9 @@ do
                     end
                     local sprite=sr.sprite
                     local repeatArt=lanes[entry.lane]==true
+                    if not repeatArt and sprite.border and (sprite.border.x>0 or sprite.border.y>0 or sprite.border.z>0 or sprite.border.w>0) then
+                        -- Preserve native 9-slice borders (e.g. zero-script Percy LN cut bodies)!
+                    else
                     local mode=repeatArt and unity.SpriteDrawMode.Tiled or unity.SpriteDrawMode.Sliced
                     if sprite~=t.art or sr.drawMode~=mode or (t.flipped==true)~=repeatArt then
                         if sprite==t.art then sprite=t.source end
@@ -69,6 +72,7 @@ do
                         t.sizer[t.property]=repeatArt and tr.rect.width/art.rect.width or t.multiplier
                         t.sizer:UpdateSpriteSize()
                     end
+                    end
                 elseif t then
                     if sr.sprite==t.art then sr.sprite=t.source end
                     if t.flipped then sr.transform.localRotation=t.rotation end
@@ -84,23 +88,26 @@ do
         if not root then return end
         local w,h,track=screen.width,screen.height,root.rect.width
         if w<=0 or h<=0 or track<=0 or w==lastWidth and h==lastHeight and track==lastTrack then return end
-        local ratio=(w/h)*(9/16)*(1679.506/track)
+        local ratio=(w/h)*(720/SOURCE_WIDTH)*(1679.506/track)
         root.localScale=unity.Vector3(baseScale.x*ratio,baseScale.y*(straight and ratio or 1),baseScale.z)
         lastWidth,lastHeight,lastTrack=w,h,track
     end
     function Init()
         if prevInit then prevInit() end
         reset()
-        xlua.load_assembly('UnityEngine.CoreModule')
-        xlua.load_assembly('Framework')
-        unity=CS.UnityEngine
-        screen=unity.Screen
-        local go=unity.GameObject.Find('RootPlay/Track 3D/Track Scale/Track Rect/Track Anchor/Track/Content/Notes')
-        if not go then return end
-        root=go.transform
-        baseScale=root.localScale
-        if next(lanes) or next(stretched) then notePool.tiles=updateTiles end
-        resize()
+        if not CS or not xlua then return end
+        pcall(function()
+            xlua.load_assembly('UnityEngine.CoreModule')
+            xlua.load_assembly('Framework')
+            unity=CS.UnityEngine
+            screen=unity.Screen
+            local go=unity.GameObject.Find('RootPlay/Track 3D/Track Scale/Track Rect/Track Anchor/Track/Content/Notes')
+            if not go then return end
+            root=go.transform
+            baseScale=root.localScale
+            if next(lanes) or next(stretched) then notePool.tiles=updateTiles end
+            resize()
+        end)
     end
     function Update()
         if prevUpdate then prevUpdate() end

@@ -139,19 +139,17 @@ namespace KeySkin
             }
         }
 
-        string BuildKeyScript(OsuManiaSection m, string hitSoundFile, out string coverCandidate)
+        // Conversion and the desktop preview use the same offsets, image fallbacks,
+        // cap padding, upside-down flips and Percy body normalization.
+        internal sealed class Columns
         {
-            coverCandidate = null;
-            var ui = new MuiBuilder();
+            public double[] Widths, Gaps, Lefts, Centers;
+            public double StageWidth, Left, Right, Fit, HitBottom, Hit, Reference;
+        }
+
+        internal static Columns Layout(OsuSkin osu, OsuManiaSection m, double width720)
+        {
             int k = m.Keys;
-
-            if (!string.IsNullOrEmpty(hitSoundFile))
-            {
-                ui.Directive("@best " + hitSoundFile);
-                ui.Directive("@cool " + hitSoundFile);
-                ui.Directive("@good " + hitSoundFile);
-            }
-
             // Compute column layout in 720p centered horizontally on screen (matching osu!lazer & Malody native).
             double[] colW = new double[k];
             double[] gapW = new double[Math.Max(0, k - 1)];
@@ -189,7 +187,142 @@ namespace KeySkin
             double hitYFromBottom = (480.0 - m.HitPosition) * OsuSkin.Unit480To720; // 0..360 in 720p
             double hitY = m.UpsideDown ? (Height720 - hitYFromBottom) : hitYFromBottom;
             double refW720 = m.EffectiveNoteHeightRefWidth * OsuSkin.Unit480To720 * fitScale;
+            return new Columns { Widths = colW, Gaps = gapW, Lefts = laneLeft, Centers = laneCenter,
+                StageWidth = stageW, Left = stageLeft, Right = stageRight, Fit = fitScale,
+                HitBottom = hitYFromBottom, Hit = hitY, Reference = refW720 };
+        }
+
+        internal sealed class NotePixels
+        {
+            public byte[] Tap, Head, Tail, Body;
+            public bool Tiled;
+            public double SourceCut, Height;
+        }
+
+        internal static NotePixels LoadNote(OsuSkin osu, OsuManiaSection m, Columns columns, int i, ref bool anyAnimatedNoteWarned)
+        {
+            int k = m.Keys;
+            double[] colW = columns.Widths;
+            double refW720 = columns.Reference;
             int bodyStyle = m.EffectiveNoteBodyStyle(osu.Version);
+            string sym = m.FallbackSymbol(i);
+            var tapAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i), "mania-note" + sym, allowAnim: true);
+            var headAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "H"), "mania-note" + sym + "H", allowAnim: true);
+            var bodyAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "L"), "mania-note" + sym + "L", allowAnim: true, allowUltraTall: true);
+            var tailAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "T"), "mania-note" + sym + "T", allowAnim: true);
+
+            if (!anyAnimatedNoteWarned && (tapAnim.Frames.Count > 1 || headAnim.Frames.Count > 1 || bodyAnim.Frames.Count > 1 || tailAnim.Frames.Count > 1))
+            {
+                osu.Warn("部分音符/面条为多帧动画，Malody 4.x 与 V 音符槽不支持逐帧动画，已取首帧。");
+                anyAnimatedNoteWarned = true;
+            }
+
+            OsuSprite tapSp = tapAnim.First;
+            OsuSprite headSp = headAnim.IsEmpty && !headAnim.ExplicitMissing ? tapSp : headAnim.First;
+            OsuSprite tailSp = tailAnim.IsEmpty && !tailAnim.ExplicitMissing ? (headSp ?? tapSp) : tailAnim.First;
+            OsuSprite bodySp = bodyAnim.First;
+
+            byte[] tapBytes = tapSp?.PngBytes;
+            int tapW = tapSp?.PixelWidth ?? 128, tapH = tapSp?.PixelHeight ?? 48;
+            if (tapBytes == null)
+            {
+                var fallbackCol = sym == "S" ? new OsuColor(255, 200, 70) : sym == "2" ? new OsuColor(85, 190, 255) : new OsuColor(240, 244, 250);
+                tapBytes = OsuSkin.MakeSolidPng(128, 48, fallbackCol);
+                tapW = 128; tapH = 48;
+                osu.Warn(k + "K 第 " + (i + 1) + " 轨缺少音符贴图，已使用默认色块替代。");
+            }
+
+            bool headExplicitBlank = headAnim.ExplicitMissing || (headSp != null && headSp.IsTransparent);
+            bool tailExplicitBlank = tailAnim.ExplicitMissing || (tailSp != null && tailSp.IsTransparent);
+            bool useBakedTailCap = tailExplicitBlank && bodySp != null && bodySp.BakedTailCapPngBytes != null && bodySp.BakedTailCapHeight > 0;
+
+            double tapH720 = Clamp(refW720 * (tapH / (double)Math.Max(1, tapW)), 2, 360);
+            double headH720 = headExplicitBlank ? 0
+                : headSp != null ? Clamp(refW720 * (headSp.PixelHeight / (double)Math.Max(1, headSp.PixelWidth)), 1, 360)
+                : tapH720;
+            double tailH720 = useBakedTailCap
+                ? Clamp(colW[i] * (bodySp.BakedTailCapHeight / (double)Math.Max(1, bodySp.RawWidth)), 2, 360)
+                : tailExplicitBlank ? 0
+                : tailSp != null ? Clamp(refW720 * (tailSp.PixelHeight / (double)Math.Max(1, tailSp.PixelWidth)), 1, 360)
+                : tapH720;
+
+            double capH720 = Math.Max(tapH720, Math.Max(headH720, useBakedTailCap ? tailH720 * 2.0 : tailH720));
+            double targetAspect = capH720 / Math.Max(1, colW[i]);
+
+            // Apply osu! orientation flips
+            bool flipTap = m.UpsideDown && m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i, true);
+            bool flipHead = m.UpsideDown && m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "H", true);
+            // LegacyHoldNoteTailPiece inverts scroll direction: flip in downscroll, unflipped in upscroll!
+            bool flipTail = !m.UpsideDown
+                ? m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "T", true)
+                : !m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "T", true);
+
+            byte[] finalTap = flipTap ? OsuSkin.FlipVerticalPng(tapBytes) : tapBytes;
+            finalTap = OsuSkin.PadVerticalAlign(finalTap, targetAspect, alignBottom: !m.UpsideDown);
+
+            byte[] finalHead;
+            if (headExplicitBlank) finalHead = OsuSkin.MakeTransparentPng();
+            else if (headSp == null) finalHead = finalTap;
+            else
+            {
+                byte[] hb = flipHead ? OsuSkin.FlipVerticalPng(headSp.PngBytes) : headSp.PngBytes;
+                finalHead = OsuSkin.PadVerticalAlign(hb, targetAspect, alignBottom: !m.UpsideDown);
+            }
+
+            byte[] finalTail;
+            if (useBakedTailCap)
+            {
+                byte[] tb = m.UpsideDown ? OsuSkin.FlipVerticalPng(bodySp.BakedTailCapPngBytes) : bodySp.BakedTailCapPngBytes;
+                finalTail = OsuSkin.PadHalfCapAlign(tb, targetAspect, upperHalf: !m.UpsideDown);
+            }
+            else if (tailExplicitBlank) finalTail = OsuSkin.MakeTransparentPng();
+            else if (tailSp == null) finalTail = finalHead;
+            else
+            {
+                byte[] tb = flipTail ? OsuSkin.FlipVerticalPng(tailSp.PngBytes) : tailSp.PngBytes;
+                // Tail sits at the far end of the hold: top-aligned in downscroll, bottom-aligned in upscroll
+                finalTail = OsuSkin.PadVerticalAlign(tb, targetAspect, alignBottom: m.UpsideDown);
+            }
+
+            byte[] finalBody;
+            bool useTiled = false;
+            double laneSourceCut = 0;
+            if (bodySp == null)
+            {
+                var fallbackBody = sym == "S" ? new OsuColor(235, 180, 55, 200) : sym == "2" ? new OsuColor(65, 165, 235, 200) : new OsuColor(215, 222, 235, 200);
+                finalBody = OsuSkin.MakeSolidPng(128, 64, fallbackBody);
+            }
+            else
+            {
+                finalBody = (bodySp.NormalizedUltraTall && bodyStyle != 0 && bodySp.TiledTopBodyPngBytes != null)
+                    ? bodySp.TiledTopBodyPngBytes
+                    : bodySp.PngBytes;
+                if (bodySp.NormalizedUltraTall && bodySp.PercyTopTransparentPx > 0 && bodySp.RawWidth > 0)
+                    laneSourceCut = Math.Min(300.0, bodySp.PercyTopTransparentPx * (colW[i] / bodySp.RawWidth));
+                // Stretch when style==0, or ultra-tall Percy normalized, or tiny solid strip <=4px tall
+                useTiled = bodyStyle != 0 && !bodySp.NormalizedUltraTall && bodySp.PixelHeight > 4 && !bodySp.IsTransparent;
+            }
+            return new NotePixels { Tap = finalTap, Head = finalHead, Tail = finalTail, Body = finalBody,
+                Tiled = useTiled, SourceCut = laneSourceCut, Height = capH720 };
+        }
+
+        string BuildKeyScript(OsuManiaSection m, string hitSoundFile, out string coverCandidate)
+        {
+            coverCandidate = null;
+            var ui = new MuiBuilder();
+            int k = m.Keys;
+
+            if (!string.IsNullOrEmpty(hitSoundFile))
+            {
+                ui.Directive("@best " + hitSoundFile);
+                ui.Directive("@cool " + hitSoundFile);
+                ui.Directive("@good " + hitSoundFile);
+            }
+
+            var columns = Layout(osu, m, width720);
+            double[] colW = columns.Widths, gapW = columns.Gaps, laneLeft = columns.Lefts, laneCenter = columns.Centers;
+            double stageW = columns.StageWidth, stageLeft = columns.Left, stageRight = columns.Right;
+            double fitScale = columns.Fit, hitYFromBottom = columns.HitBottom, hitY = columns.Hit;
 
             // 1. Stage Left / Right borders (z = 1)
             EmitStageEdge(ui, m.GetImage("StageLeft"), "mania-stage-left", stageLeft, isLeft: true);
@@ -300,103 +433,10 @@ namespace KeySkin
             var touchProps = new List<string> { "type=1" };
             for (int i = 0; i < k; i++)
             {
-                string sym = m.FallbackSymbol(i);
-                var tapAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i), "mania-note" + sym, allowAnim: true);
-                var headAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "H"), "mania-note" + sym + "H", allowAnim: true);
-                var bodyAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "L"), "mania-note" + sym + "L", allowAnim: true, allowUltraTall: true);
-                var tailAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "T"), "mania-note" + sym + "T", allowAnim: true);
-
-                if (!anyAnimatedNoteWarned && (tapAnim.Frames.Count > 1 || headAnim.Frames.Count > 1 || bodyAnim.Frames.Count > 1 || tailAnim.Frames.Count > 1))
-                {
-                    osu.Warn("部分音符/面条为多帧动画，Malody 4.x 与 V 音符槽不支持逐帧动画，已取首帧。");
-                    anyAnimatedNoteWarned = true;
-                }
-
-                OsuSprite tapSp = tapAnim.First;
-                OsuSprite headSp = headAnim.IsEmpty && !headAnim.ExplicitMissing ? tapSp : headAnim.First;
-                OsuSprite tailSp = tailAnim.IsEmpty && !tailAnim.ExplicitMissing ? (headSp ?? tapSp) : tailAnim.First;
-                OsuSprite bodySp = bodyAnim.First;
-
-                byte[] tapBytes = tapSp?.PngBytes;
-                int tapW = tapSp?.PixelWidth ?? 128, tapH = tapSp?.PixelHeight ?? 48;
-                if (tapBytes == null)
-                {
-                    var fallbackCol = sym == "S" ? new OsuColor(255, 200, 70) : sym == "2" ? new OsuColor(85, 190, 255) : new OsuColor(240, 244, 250);
-                    tapBytes = OsuSkin.MakeSolidPng(128, 48, fallbackCol);
-                    tapW = 128; tapH = 48;
-                    osu.Warn(k + "K 第 " + (i + 1) + " 轨缺少音符贴图，已使用默认色块替代。");
-                }
-
-                bool headExplicitBlank = headAnim.ExplicitMissing || (headSp != null && headSp.IsTransparent);
-                bool tailExplicitBlank = tailAnim.ExplicitMissing || (tailSp != null && tailSp.IsTransparent);
-                bool useBakedTailCap = tailExplicitBlank && bodySp != null && bodySp.BakedTailCapPngBytes != null && bodySp.BakedTailCapHeight > 0;
-
-                double tapH720 = Clamp(refW720 * (tapH / (double)Math.Max(1, tapW)), 2, 360);
-                double headH720 = headExplicitBlank ? 0
-                    : headSp != null ? Clamp(refW720 * (headSp.PixelHeight / (double)Math.Max(1, headSp.PixelWidth)), 1, 360)
-                    : tapH720;
-                double tailH720 = useBakedTailCap
-                    ? Clamp(colW[i] * (bodySp.BakedTailCapHeight / (double)Math.Max(1, bodySp.RawWidth)), 2, 360)
-                    : tailExplicitBlank ? 0
-                    : tailSp != null ? Clamp(refW720 * (tailSp.PixelHeight / (double)Math.Max(1, tailSp.PixelWidth)), 1, 360)
-                    : tapH720;
-
-                double capH720 = Math.Max(tapH720, Math.Max(headH720, useBakedTailCap ? tailH720 * 2.0 : tailH720));
-                double targetAspect = capH720 / Math.Max(1, colW[i]);
-
-                // Apply osu! orientation flips
-                bool flipTap = m.UpsideDown && m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i, true);
-                bool flipHead = m.UpsideDown && m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "H", true);
-                // LegacyHoldNoteTailPiece inverts scroll direction: flip in downscroll, unflipped in upscroll!
-                bool flipTail = !m.UpsideDown
-                    ? m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "T", true)
-                    : !m.FlipWhenUpsideDown("NoteFlipWhenUpsideDown" + i + "T", true);
-
-                byte[] finalTap = flipTap ? OsuSkin.FlipVerticalPng(tapBytes) : tapBytes;
-                finalTap = OsuSkin.PadVerticalAlign(finalTap, targetAspect, alignBottom: !m.UpsideDown);
-
-                byte[] finalHead;
-                if (headExplicitBlank) finalHead = OsuSkin.MakeTransparentPng();
-                else if (headSp == null) finalHead = finalTap;
-                else
-                {
-                    byte[] hb = flipHead ? OsuSkin.FlipVerticalPng(headSp.PngBytes) : headSp.PngBytes;
-                    finalHead = OsuSkin.PadVerticalAlign(hb, targetAspect, alignBottom: !m.UpsideDown);
-                }
-
-                byte[] finalTail;
-                if (useBakedTailCap)
-                {
-                    byte[] tb = m.UpsideDown ? OsuSkin.FlipVerticalPng(bodySp.BakedTailCapPngBytes) : bodySp.BakedTailCapPngBytes;
-                    finalTail = OsuSkin.PadHalfCapAlign(tb, targetAspect, upperHalf: !m.UpsideDown);
-                }
-                else if (tailExplicitBlank) finalTail = OsuSkin.MakeTransparentPng();
-                else if (tailSp == null) finalTail = finalHead;
-                else
-                {
-                    byte[] tb = flipTail ? OsuSkin.FlipVerticalPng(tailSp.PngBytes) : tailSp.PngBytes;
-                    // Tail sits at the far end of the hold: top-aligned in downscroll, bottom-aligned in upscroll
-                    finalTail = OsuSkin.PadVerticalAlign(tb, targetAspect, alignBottom: m.UpsideDown);
-                }
-
-                byte[] finalBody;
-                bool useTiled = false;
-                double laneSourceCut = 0;
-                if (bodySp == null)
-                {
-                    var fallbackBody = sym == "S" ? new OsuColor(235, 180, 55, 200) : sym == "2" ? new OsuColor(65, 165, 235, 200) : new OsuColor(215, 222, 235, 200);
-                    finalBody = OsuSkin.MakeSolidPng(128, 64, fallbackBody);
-                }
-                else
-                {
-                    finalBody = (bodySp.NormalizedUltraTall && bodyStyle != 0 && bodySp.TiledTopBodyPngBytes != null)
-                        ? bodySp.TiledTopBodyPngBytes
-                        : bodySp.PngBytes;
-                    if (bodySp.NormalizedUltraTall && bodySp.PercyTopTransparentPx > 0 && bodySp.RawWidth > 0)
-                        laneSourceCut = Math.Min(300.0, bodySp.PercyTopTransparentPx * (colW[i] / bodySp.RawWidth));
-                    // Stretch when style==0, or ultra-tall Percy normalized, or tiny solid strip <=4px tall
-                    useTiled = bodyStyle != 0 && !bodySp.NormalizedUltraTall && bodySp.PixelHeight > 4 && !bodySp.IsTransparent;
-                }
+                var note = LoadNote(osu, m, columns, i, ref anyAnimatedNoteWarned);
+                byte[] finalTap = note.Tap, finalHead = note.Head, finalTail = note.Tail, finalBody = note.Body;
+                bool useTiled = note.Tiled;
+                double laneSourceCut = note.SourceCut, capH720 = note.Height;
                 if (laneSourceCut > DetectedSourceLnCut) DetectedSourceLnCut = laneSourceCut;
                 double effectiveCut = userLnCutPx.HasValue ? Clamp(userLnCutPx.Value, 0, 300) : laneSourceCut;
                 if (effectiveCut > AppliedLnCut) AppliedLnCut = effectiveCut;
@@ -1102,7 +1142,7 @@ namespace KeySkin
                     if (wantV)
                     {
                         byte[][] judge6Pngs = null;
-                        if (osuSim != null && osuSim.Enabled)
+                        if (osuSim != null && osuSim.HasAnyOutput)
                         {
                             var sec = osu.Mania[supportedKeys.Contains(4) ? 4 : supportedKeys[0]];
                             var gKeys = new[] { "Hit300g", "Hit300", "Hit200", "Hit100", "Hit50", "Hit0" };

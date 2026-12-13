@@ -1,0 +1,259 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Background="{StaticResource Canvas}" TextElement.FontFamily="Segoe UI, Microsoft YaHei UI"
+      TextElement.FontSize="14" TextElement.Foreground="{StaticResource Ink}"
+      TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
+    <Grid.Resources>
+        <Style TargetType="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="item" Background="#1B1F2B" Padding="12" Margin="1,0,5,7" BorderBrush="#282E3C" BorderThickness="1" CornerRadius="10">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="item" Property="Background" Value="#252B3B"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="item" Property="Background" Value="#192E33"/><Setter TargetName="item" Property="BorderBrush" Value="#367D72"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="item" Property="BorderBrush" Value="{StaticResource Mint}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource Dim}"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="tab" Background="Transparent" BorderThickness="0,0,0,2" Padding="0,2,0,0">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Ink}"/></Trigger>
+                            <Trigger Property="IsChecked" Value="True"><Setter Property="Foreground" Value="{StaticResource Ink}"/><Setter TargetName="tab" Property="BorderBrush" Value="{StaticResource Mint}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Grid.Resources>
+    <Grid.RowDefinitions><RowDefinition x:Name="TopRow" Height="68"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Border BorderBrush="#242937" BorderThickness="0,0,0,1" Background="#12151E" Padding="26,0">
+        <DockPanel LastChildFill="False">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Viewbox Width="35" Height="35">
+                    <Canvas Width="36" Height="36">
+                        <Path Fill="#5CE5C8" Data="M7,7 Q7.6,5 10,5 H15 L9,30 Q8.4,32 6,32 H1 Z"/>
+                        <Path Fill="#A0F7E3" Data="M18,5 Q18.6,3 21,3 H26 L21,24 Q20.5,26 18,26 H13Z"/>
+                        <Path Fill="#A998FF" Data="M26,17 Q26.6,15 29,15 H34 L30.5,30 Q30,32 28,32 H22.5Z"/>
+                    </Canvas>
+                </Viewbox>
+                <TextBlock Text="KeySkinBridge" FontFamily="Segoe UI" FontSize="21" FontWeight="DemiBold" VerticalAlignment="Center" Margin="10,0,10,2"/>
+                <Border Background="#222939" CornerRadius="5" Padding="7,2" VerticalAlignment="Center"><TextBlock Text="2.1.2" FontFamily="Segoe UI" FontWeight="DemiBold" Foreground="#B8C1D7" FontSize="12"/></Border>
+            </StackPanel>
+            <Button x:Name="HelpButton" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Tag="{StaticResource Help}" Content="使用说明" VerticalAlignment="Center" ToolTip="使用说明   F1"/>
+        </DockPanel>
+    </Border>
+    <Grid Grid.Row="1" x:Name="Workspace" Margin="24,20,24,22">
+        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="326"/></Grid.ColumnDefinitions>
+        <Border Style="{StaticResource Card}">
+            <Grid>
+                <Grid.RowDefinitions><RowDefinition x:Name="JobsHeader" Height="62"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Border BorderThickness="0,0,0,1" BorderBrush="{StaticResource Line}" Padding="20,0,15,0">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="JobsTab" IsChecked="True">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontSize="15" FontWeight="DemiBold" Text="转换队列" VerticalAlignment="Center"/>
+                                    <Border Background="#2B3142" CornerRadius="6" Padding="7,2" VerticalAlignment="Center" Margin="7,0,0,0">
+                                        <TextBlock FontSize="12" FontFamily="Segoe UI" FontWeight="DemiBold" x:Name="Count" Text="0"/>
+                                    </Border>
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="LogTab" Margin="21,0,0,0" Content="运行记录"/>
+                        </StackPanel>
+                        <StackPanel x:Name="ImportBar" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button x:Name="AddFolder" Tag="{StaticResource Folder}" ToolTip="添加一个皮肤文件夹    Ctrl + Shift + O" AutomationProperties.Name="添加文件夹" Padding="10,0" Margin="0,0,8,0"/>
+                            <Button x:Name="AddFiles" Tag="{StaticResource Add}" Content="添加皮肤" Style="{StaticResource Light}" ToolTip="选择一个或多个皮肤包    Ctrl + O"/>
+                        </StackPanel>
+                        <Button x:Name="CopyLog" Visibility="Collapsed" Tag="{StaticResource Copy}" Content="复制记录" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                </Border>
+                <Grid Grid.Row="1" Margin="18,17,18,17" x:Name="JobsView">
+                    <Button x:Name="Empty" Background="Transparent" BorderBrush="Transparent" Cursor="Hand" AutomationProperties.Name="拖入或选择皮肤文件">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Grid>
+                                    <Rectangle RadiusX="12" RadiusY="12" Stroke="#3B455E" StrokeDashArray="5,5" StrokeThickness="1.2" x:Name="dashes">
+                                        <Rectangle.Fill>
+                                            <RadialGradientBrush RadiusX=".69" RadiusY=".76" Center=".5,.46" GradientOrigin=".5,.46">
+                                                <GradientStop Color="#1E2938" Offset="0"/><GradientStop Color="#131620" Offset="1"/>
+                                            </RadialGradientBrush>
+                                        </Rectangle.Fill>
+                                    </Rectangle>
+                                    <ContentPresenter Margin="12"/>
+                                </Grid>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="dashes" Property="Stroke" Value="{StaticResource Mint}"/></Trigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="dashes" Property="Stroke" Value="{StaticResource Lilac}"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <Grid MaxHeight="306" VerticalAlignment="Center">
+                            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <ContentControl x:Name="Art" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Margin="0,0,0,3"/>
+                            <StackPanel Grid.Row="1" HorizontalAlignment="Center">
+                                <TextBlock FontSize="22" FontWeight="DemiBold" Text="将皮肤拖到这里" HorizontalAlignment="Center"/>
+                                <TextBlock Margin="0,9,0,0" FontSize="13.5" Foreground="{StaticResource Dim}" HorizontalAlignment="Center">或<Run Foreground="{StaticResource Mint}"> 点击选择文件 </Run>，可批量添加皮肤包和文件夹</TextBlock>
+                            </StackPanel>
+                            <StackPanel x:Name="Formats" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,24,0,14">
+                                <Border Background="#212D43" CornerRadius="6" Padding="11,5"><TextBlock FontSize="12.5" Foreground="#93C7FF" Text="Malody 4.x   .msz"/></Border>
+                                <Border Background="#193433" CornerRadius="6" Padding="11,5" Margin="9,0"><TextBlock FontSize="12.5" Foreground="#70E2CB" Text="Malody V   .msp"/></Border>
+                                <Border Background="#332939" CornerRadius="6" Padding="11,5"><TextBlock FontSize="12.5" Foreground="#F2A9D3" Text="osu!mania   .osk"/></Border>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <ListBox x:Name="Jobs" Visibility="Collapsed" BorderThickness="0" Background="Transparent" SelectionMode="Extended"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingStackPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ToolTip="{Binding Tip}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="46"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="40" Height="43" Background="{Binding Tile}" CornerRadius="8" HorizontalAlignment="Left">
+                                        <TextBlock Text="{Binding Badge}" Foreground="{Binding Tint}" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="13" FontWeight="Bold"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,10,0">
+                                        <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="DemiBold" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Details}" Margin="0,5,0,0" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2" Foreground="{Binding StatusColor}" Text="{Binding Status}" FontSize="12.5" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="3" x:Name="RemoveOne" Tag="{StaticResource Cross}" Style="{StaticResource Quiet}" Margin="7,0,-5,0" VerticalAlignment="Center" ToolTip="从队列移除" AutomationProperties.Name="从队列移除" IsEnabled="{Binding CanRemove}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+                <TextBox x:Name="Log" Grid.Row="1" FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI" FontSize="13"
+                         TextWrapping="Wrap" BorderThickness="0" Background="Transparent" Padding="14,12" VerticalScrollBarVisibility="Auto"
+                         IsReadOnly="True" Visibility="Collapsed" VerticalContentAlignment="Top" Foreground="#CAD4E7"/>
+                <Border Grid.Row="2" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="14,8,12,8" x:Name="SelectionBar" Visibility="Collapsed">
+                    <DockPanel>
+                        <Button x:Name="Clear" Style="{StaticResource Quiet}" Tag="{StaticResource Trash}" Content="清空" DockPanel.Dock="Right" ToolTip="仅移除队列，不删除文件"/>
+                        <Button x:Name="Remove" Style="{StaticResource Quiet}" Content="移除所选" DockPanel.Dock="Right" ToolTip="移除所选    Delete"/>
+                        <TextBlock x:Name="SelectedInfo" Style="{StaticResource Hint}" Margin="6,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                    </DockPanel>
+                </Border>
+                <Border x:Name="Dropping" Grid.Row="0" Grid.RowSpan="3" IsHitTestVisible="False" Background="#F0193036" CornerRadius="14" BorderBrush="{StaticResource Mint}" BorderThickness="2" Visibility="Collapsed">
+                    <TextBlock Text="松开以加入队列" Foreground="{StaticResource Mint}" FontSize="21" FontWeight="DemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+            </Grid>
+        </Border>
+        <Border Grid.Column="2" Style="{StaticResource Card}">
+            <Grid x:Name="Settings">
+                <Grid.RowDefinitions><RowDefinition x:Name="SettingsHeader" Height="62"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Border Padding="19,0,11,0" BorderThickness="0,0,0,1" BorderBrush="{StaticResource Line}">
+                    <DockPanel>
+                        <Button x:Name="ResetAll" DockPanel.Dock="Right" Tag="{StaticResource Reset}" Style="{StaticResource Quiet}" Content="重置" ToolTip="重置转换参数，保留文件和导出路径" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource Tune}" Style="{StaticResource Icon}" Stroke="{StaticResource Mint}" Margin="0,0,10,0"/>
+                            <TextBlock Text="转换设置" FontSize="15" FontWeight="DemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+                <ScrollViewer x:Name="OptionsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,1,2,0" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+                    <StackPanel Margin="19,11,17,4">
+                        <TextBlock Style="{StaticResource Label}" Text="目标格式"/>
+                        <ComboBox x:Name="Target" AutomationProperties.Name="目标格式"/>
+                        <TextBlock x:Name="RouteHint" Style="{StaticResource Hint}" Margin="1,5,0,10"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Label}" Text="屏幕比例"/>
+                                <ComboBox x:Name="Aspect" IsEditable="True" ToolTip="选择预设，或输入宽:高，例如 1920:1080" AutomationProperties.Name="屏幕比例"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Width="146" Margin="12,0,0,0" x:Name="JudgeGroup">
+                                <TextBlock Style="{StaticResource Label}" Text="判定图"/>
+                                <ComboBox x:Name="Judge" AutomationProperties.Name="判定图" FontSize="13"/>
+                            </StackPanel>
+                        </Grid>
+                        <Border Height="1" Background="{StaticResource Line}" Margin="0,11,0,7"/>
+                        <StackPanel x:Name="Tweaks">
+                            <CheckBox x:Name="Cut" Content="自定义面尾缩短" ToolTip="关闭时沿用源皮肤，填写 0 可清除已有缩短"/>
+                            <DockPanel x:Name="CutRow" Margin="0,5,0,4">
+                                <TextBlock DockPanel.Dock="Right" Text="px" Style="{StaticResource Hint}" Margin="7,0,0,0"/>
+                                <TextBox x:Name="CutValue" DockPanel.Dock="Right" Text="60" Width="64" TextAlignment="Center" AutomationProperties.Name="缩短像素"/>
+                                <TextBlock Text="720p 基准  ·  0 – 300" Style="{StaticResource Hint}"/>
+                            </DockPanel>
+                            <CheckBox x:Name="Sim" Content="osu! 计分显示" Margin="0,5,0,0" ToolTip="仅作用于 Malody V 输出。关闭时不改动已有的计分脚本。"/>
+                            <CheckBox x:Name="HitBar" Content="实时判定条" Margin="0,4,0,0" ToolTip="仅作用于 Malody V 输出。未开 osu! 计分时自动切换为 Malody 原生 3 档判定区间。"/>
+                            <TextBlock x:Name="TweakHint" Style="{StaticResource Hint}" Margin="0,4,0,1"/>
+                        </StackPanel>
+                        <Button x:Name="More" Style="{StaticResource Quiet}" Tag="{StaticResource Down}" Padding="0" HorizontalAlignment="Left" Content="高级设置" Margin="0,5,0,0"/>
+                        <StackPanel x:Name="Advanced" Visibility="Collapsed" Margin="0,7,0,5">
+                            <CheckBox x:Name="Native" Content="优先使用 V 原生音符" FontSize="13" ToolTip="仅适用于输出 V，特殊几何可能回退到脚本"/>
+                            <DockPanel Margin="0,10,0,0" x:Name="ThicknessRow">
+                                <ComboBox DockPanel.Dock="Right" x:Name="Thickness" IsEditable="True" Width="87" AutomationProperties.Name="3D 厚度补偿百分比"/>
+                                <TextBlock Text="3D 厚度补偿 (%)" Style="{StaticResource Label}" Margin="0"/>
+                            </DockPanel>
+                            <StackPanel x:Name="StockRow" Margin="0,13,0,0">
+                                <TextBlock Text="4.x 原版素材库  ·  可选" Style="{StaticResource Label}"/>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Tag="{StaticResource Folder}" x:Name="StockPick" Padding="9,0" Margin="6,0,0,0" ToolTip="选择 skin.dll" AutomationProperties.Name="选择原版素材库"/>
+                                    <TextBox x:Name="Stock" ToolTip="可输入 4.3.7 目录或 skin.dll 路径，留空不使用" FontSize="12.5" AutomationProperties.Name="素材库"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+                <Button x:Name="Preview" Grid.Row="2" Height="39" Margin="18,6,18,14" Content="预览与布局" Tag="{StaticResource View}" Foreground="#D5CAFF" Background="#29273E" BorderBrush="#413B60" ToolTip="预览所选皮肤与调整 HUD    Ctrl + P"/>
+            </Grid>
+        </Border>
+        <Border x:Name="Export" Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource Card}" Margin="0,16,0,0" Padding="19,15">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <DockPanel x:Name="Location">
+                    <TextBlock Text="输出目录" VerticalAlignment="Center" Foreground="#C8CFE0" Margin="0,0,12,0"/>
+                    <Button x:Name="AutoFolder" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="自动" Margin="4,0,0,0" ToolTip="恢复跟随第一项输入的默认目录"/>
+                    <Button x:Name="Browse" DockPanel.Dock="Right" Tag="{StaticResource Folder}" Padding="11,0" Margin="7,0,0,0" ToolTip="选择输出目录" AutomationProperties.Name="选择输出目录"/>
+                    <Grid>
+                        <TextBox x:Name="Output" FontSize="13" AutomationProperties.Name="输出目录"/>
+                        <TextBlock x:Name="Placeholder" Style="{StaticResource Hint}" IsHitTestVisible="False" Margin="12,0" Text="自动在源皮肤旁新建文件夹"/>
+                    </Grid>
+                </DockPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                    <Button x:Name="Retry" Tag="{StaticResource Reset}" Content="重试失败项" Visibility="Collapsed" Padding="10,0" Margin="0,0,9,0"/>
+                    <Button x:Name="Run" Style="{StaticResource Action}" Tag="{StaticResource Arrow}" Width="171" Content="开始转换" ToolTip="开始转换    Ctrl + Enter" ToolTipService.ShowOnDisabled="True"/>
+                </StackPanel>
+                <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,9,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <DockPanel>
+                        <Ellipse x:Name="Dot" Fill="{StaticResource Mint}" Width="7" Height="7" Margin="2,0,9,0"/>
+                        <TextBlock x:Name="Status" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <Button Grid.Column="1" x:Name="OpenOutput" Style="{StaticResource Quiet}" Tag="{StaticResource Open}" Content="打开输出目录" MinHeight="24" ToolTip="打开当前路径" FontSize="12.5"/>
+                </Grid>
+                <Border x:Name="Progress" Grid.Row="1" Grid.ColumnSpan="2" Background="#303548" CornerRadius="2" Height="3" VerticalAlignment="Bottom" Visibility="Collapsed" Margin="0,0,0,-9">
+                    <Border x:Name="ProgressFill" Background="{StaticResource Mint}" CornerRadius="2" RenderTransformOrigin="0,0"/>
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+    <Grid x:Name="Editor" Grid.Row="1" Visibility="Collapsed"/>
+    <Grid x:Name="Guide" Grid.Row="1" Visibility="Collapsed" Background="{StaticResource Canvas}" Margin="24,15,24,22">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,14">
+            <Button x:Name="GuideBack" Tag="{StaticResource Back}" Style="{StaticResource Quiet}" Content="返回" Margin="0,0,18,0"/>
+            <TextBlock Text="使用说明" FontSize="18" FontWeight="DemiBold" VerticalAlignment="Center"/>
+        </DockPanel>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14">
+            <TextBox x:Name="Manual" IsReadOnly="True" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
+                     TextWrapping="Wrap" VerticalContentAlignment="Top" TextBlock.LineHeight="26" Foreground="#D4DBEE"/>
+        </Border>
+    </Grid>
+</Grid>

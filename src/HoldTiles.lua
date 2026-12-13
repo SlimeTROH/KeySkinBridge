@@ -6,9 +6,9 @@ local legacyBodies = {LEGACY_HOLD_BODIES}
 local legacyLaneBody
 local keys = KEYCOUNT
 local straight = STRAIGHT
-local screen, vector, baseScale, lastWidth, lastHeight, lastTrack
-local root, rendererType, rectType, tiled, sliced
-local pool = {}
+local screen, vector, baseScale, lastWidth, lastHeight, lastTrack, trackCheckTick
+local root, rendererType, rectType, tiled, sliced, tmpV2, tmpV3, staticBounds
+local pool, lastChildCount = {}, 0
 local sourceSlices = {}
 local running = false
 local previousInit,previousUpdate,previousFinish=Init,Update,OnFinish
@@ -61,6 +61,7 @@ local function createLegacyBody(note,source)
     renderer.enabled=false
     local mesh=u.Mesh()
     mesh:MarkDynamic()
+    if staticBounds then mesh.bounds=staticBounds end
     object:AddComponent(exactTypes.filter).sharedMesh=mesh
     return {object=object,mesh=mesh,source=source,renderer=renderer,properties=u.MaterialPropertyBlock()}
 end
@@ -134,7 +135,6 @@ local function updateFlatTiles(body,source,sprite,rule,head,tail,project)
                     body.indices[k+3],body.indices[k+4],body.indices[k+5]=v+1,v+2,v+3
                 end
             end
-            local v2,v3=exactUnity.Vector2,exactUnity.Vector3
             local halfW=sx*.5
             local u0,u1,v0,dv=body.u0,body.u0+body.du,body.v0,body.dv
             local writeColor=resized or colorDirty
@@ -147,14 +147,14 @@ local function updateFlatTiles(body,source,sprite,rule,head,tail,project)
                     local py0,py1=y0*sy,y1*sy
                     local tv0,tv1=v0+dv*(y0-bot)/tile,v0+dv*(y1-bot)/tile
                     local k=q*4
-                    body.vertices[k]=v3(-halfW,py0,0)
-                    body.vertices[k+1]=v3(halfW,py0,0)
-                    body.vertices[k+2]=v3(-halfW,py1,0)
-                    body.vertices[k+3]=v3(halfW,py1,0)
-                    body.uv[k]=v2(u0,tv0)
-                    body.uv[k+1]=v2(u1,tv0)
-                    body.uv[k+2]=v2(u0,tv1)
-                    body.uv[k+3]=v2(u1,tv1)
+                    tmpV3.x,tmpV3.y,tmpV3.z=-halfW,py0,0; body.vertices[k]=tmpV3
+                    tmpV3.x,tmpV3.y,tmpV3.z=halfW,py0,0; body.vertices[k+1]=tmpV3
+                    tmpV3.x,tmpV3.y,tmpV3.z=-halfW,py1,0; body.vertices[k+2]=tmpV3
+                    tmpV3.x,tmpV3.y,tmpV3.z=halfW,py1,0; body.vertices[k+3]=tmpV3
+                    tmpV2.x,tmpV2.y=u0,tv0; body.uv[k]=tmpV2
+                    tmpV2.x,tmpV2.y=u1,tv0; body.uv[k+1]=tmpV2
+                    tmpV2.x,tmpV2.y=u0,tv1; body.uv[k+2]=tmpV2
+                    tmpV2.x,tmpV2.y=u1,tv1; body.uv[k+3]=tmpV2
                     if writeColor then
                         body.colors[k],body.colors[k+1],body.colors[k+2],body.colors[k+3]=color,color,color,color
                     end
@@ -165,12 +165,13 @@ local function updateFlatTiles(body,source,sprite,rule,head,tail,project)
             if q==0 then
                 body.visible=false
             else
-                local degP,degUV=v3(-halfW,degY,0),v2(u0,v0)
+                tmpV3.x,tmpV3.y,tmpV3.z=-halfW,degY,0
+                tmpV2.x,tmpV2.y=u0,v0
                 local clearTo=resized and capacity-1 or math.min(capacity-1,(body.prevQ or capacity)-1)
                 for i=q,clearTo do
                     local k=i*4
-                    body.vertices[k],body.vertices[k+1],body.vertices[k+2],body.vertices[k+3]=degP,degP,degP,degP
-                    body.uv[k],body.uv[k+1],body.uv[k+2],body.uv[k+3]=degUV,degUV,degUV,degUV
+                    body.vertices[k],body.vertices[k+1],body.vertices[k+2],body.vertices[k+3]=tmpV3,tmpV3,tmpV3,tmpV3
+                    body.uv[k],body.uv[k+1],body.uv[k+2],body.uv[k+3]=tmpV2,tmpV2,tmpV2,tmpV2
                     if writeColor then
                         body.colors[k],body.colors[k+1],body.colors[k+2],body.colors[k+3]=color,color,color,color
                     end
@@ -187,8 +188,7 @@ local function updateFlatTiles(body,source,sprite,rule,head,tail,project)
                 mesh.vertices=body.vertices
                 mesh.uv=body.uv
                 if writeColor then mesh.colors=body.colors end
-                if resized then mesh.triangles=body.indices;body.capacity=capacity end
-                mesh:RecalculateBounds()
+                if resized then mesh.triangles=body.indices;body.capacity=capacity;if staticBounds then mesh.bounds=staticBounds end end
                 body.visible=true
             end
         end
@@ -202,7 +202,11 @@ local function updateFlatTiles(body,source,sprite,rule,head,tail,project)
         if body.order~=source.sortingOrder then
             body.renderer.sortingOrder=source.sortingOrder;body.order=source.sortingOrder
         end
-        body.object.transform.localPosition=exactUnity.Vector3(x,y,0)
+        if body.px~=x or body.py~=y then
+            tmpV3.x,tmpV3.y,tmpV3.z=x,y,0
+            body.object.transform.localPosition=tmpV3
+            body.px,body.py=x,y
+        end
         body.renderer.enabled=true
     end
     return true
@@ -224,15 +228,14 @@ local function setStripMesh(body,quads,color)
             body.indices[k+3],body.indices[k+4],body.indices[k+5]=v+1,v+2,v+3
         end
     end
-    local u=exactUnity
     local last=quads[#quads]
     for i=0,capacity-1 do
         local quad=quads[i+1]
         for j=0,3 do
             local p=quad and quad[j+1] or last[1]
             local k=i*4+j
-            body.vertices[k]=u.Vector3(p[1],p[2],p[3])
-            body.uv[k]=u.Vector2(body.u0+body.du*p[4],body.v0+body.dv*p[5])
+            tmpV3.x,tmpV3.y,tmpV3.z=p[1],p[2],p[3]; body.vertices[k]=tmpV3
+            tmpV2.x,tmpV2.y=body.u0+body.du*p[4],body.v0+body.dv*p[5]; body.uv[k]=tmpV2
             body.colors[k]=color
         end
     end
@@ -243,8 +246,7 @@ local function setStripMesh(body,quads,color)
     mesh.vertices=body.vertices
     mesh.uv=body.uv
     mesh.colors=body.colors
-    if body.capacity~=capacity then mesh.triangles=body.indices;body.capacity=capacity end
-    mesh:RecalculateBounds()
+    if body.capacity~=capacity then mesh.triangles=body.indices;body.capacity=capacity;if staticBounds then mesh.bounds=staticBounds end end
 end
 
 -- Source-space edge clipping also used by NoteSpritePart3. Interpolate
@@ -415,9 +417,12 @@ local function setup()
     if go then
         root = go.transform
         vector, screen = unity.Vector3, unity.Screen
+        tmpV2, tmpV3 = unity.Vector2(0, 0), vector(0, 0, 0)
+        staticBounds = unity.Bounds(vector(0, 0, 0), vector(1e5, 1e5, 1e5))
         local original=root.localScale
         baseScale=vector(original.x,original.y,original.z)
-        lastWidth = nil
+        lastWidth, lastHeight, lastTrack, trackCheckTick = nil, nil, nil, 0
+        lastChildCount = 0
         setupLegacyBodies(unity)
     end
 end
@@ -454,25 +459,41 @@ end
 
 local function updateBodies()
     do
-        local w, h, track = screen.width, screen.height, root.rect.width
-        if w > 0 and h > 0 and track > 0 and (w ~= lastWidth or h ~= lastHeight or track ~= lastTrack) then
-            -- Authored lane offsets are screen-width relative. V sizes the note plane
-            -- from its 1080-unit high viewport and caps its width on wide displays.
-            local ratio = (w / h) * (9 / 16) * (1679.506 / track)
-            -- The 3D plane's vertical scale sets both horizon and judgment Y.
-            root.localScale = vector(baseScale.x * ratio, baseScale.y * (straight and ratio or 1), baseScale.z)
-            lastWidth, lastHeight, lastTrack = w, h, track
+        local w, h = screen.width, screen.height
+        local checkTrack = (w ~= lastWidth or h ~= lastHeight or lastTrack == nil)
+        if not checkTrack then
+            trackCheckTick = (trackCheckTick or 0) + 1
+            if trackCheckTick >= 120 then trackCheckTick = 0; checkTrack = true end
+        end
+        if checkTrack then
+            local track = root.rect.width
+            if w > 0 and h > 0 and track > 0 and (w ~= lastWidth or h ~= lastHeight or track ~= lastTrack) then
+                -- Authored lane offsets are screen-width relative. V sizes the note plane
+                -- from its 1080-unit high viewport and caps its width on wide displays.
+                local ratio = (w / h) * (720 / SOURCE_WIDTH) * (1679.506 / track)
+                -- The 3D plane's vertical scale sets both horizon and judgment Y.
+                tmpV3.x, tmpV3.y, tmpV3.z = baseScale.x * ratio, baseScale.y * (straight and ratio or 1), baseScale.z
+                root.localScale = tmpV3
+                lastWidth, lastHeight, lastTrack = w, h, track
+            end
         end
     end
     if not next(tiledLanes) and not next(sliceLanes) then return end
-    for i = 0, root.childCount - 1 do
-        local note = root:GetChild(i)
+    local count = root.childCount
+    if count < lastChildCount then pool = {} end
+    lastChildCount = count
+    for i = 0, count - 1 do
         local item = pool[i]
-        if not item or item.note ~= note then
+        local note
+        if item then
+            note = item.note
+        else
+            note = root:GetChild(i)
             local body = note:Find('Body')
             item = {note=note}
             if body then
                 item.body = body
+                item.bodyGo = body.gameObject
                 item.renderer = body:GetComponent(rendererType)
                 item.layout = body:GetComponent(rectType)
                 if item.layout then
@@ -484,7 +505,7 @@ local function updateBodies()
             pool[i] = item
         end
         local sr = item.renderer
-        if sr and item.layout and item.body.gameObject.activeInHierarchy then
+        if sr and item.layout and item.bodyGo.activeInHierarchy then
             local lane = math.floor(note.anchorMin.x * keys + 0.5) + 1
             local sprite = sr.sprite
             if sliceLanes[lane] and sprite and item.body.rect.height>0 then

@@ -11,8 +11,12 @@ $compiler = Get-ChildItem -LiteralPath $sdkPath -Directory |
     Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $compiler) { throw 'Install a .NET SDK to build this project.' }
 $target = Join-Path ([IO.Path]::GetTempPath()) ('LegacyReaderCheck-' + [Guid]::NewGuid() + '.exe')
-$libs = 'mscorlib','System','System.Core','System.Windows.Forms','System.Drawing','System.IO.Compression','System.IO.Compression.FileSystem','System.Xml','System.Xml.Linq','System.Web.Extensions'
-$refs = foreach ($lib in $libs) { '/r:' + (Join-Path $frameworkRef ($lib + '.dll')) }
+$libs = 'mscorlib','System','System.Core','System.Windows.Forms','System.Drawing','System.IO.Compression','System.IO.Compression.FileSystem','System.Xml','System.Xml.Linq','System.Web.Extensions','WindowsBase','System.Xaml','PresentationCore','PresentationFramework'
+$refs = foreach ($lib in $libs) {
+    $dll = Join-Path $frameworkRef ($lib + '.dll')
+    if (-not (Test-Path -LiteralPath $dll)) { $dll = Join-Path $frameworkRef ("WPF\$lib.dll") }
+    '/r:' + $dll
+}
 $sources = @((Get-ChildItem -LiteralPath (Join-Path $projectPath 'src') -Filter '*.cs').FullName) + (Join-Path $PSScriptRoot 'LegacyReaderCheck.cs')
 try {
     & dotnet $compiler /nologo /nostdlib+ /target:exe /main:LegacyReaderCheck /langversion:latest /utf8output "/out:$target" $refs $sources

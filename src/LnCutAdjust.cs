@@ -26,13 +26,14 @@ namespace KeySkin
         static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
         static string Num(double v) => v.ToString("0.#", CultureInfo.InvariantCulture);
         static string StripLnSuffix(string text)
-            => Regex.Replace((text ?? "").Trim(), @"\s*\((?:LN-[0-9]+(?:\.[0-9]+)?px(?:\s*·\s*OsuSim)?|OsuSim)\)\s*$", "", RegexOptions.IgnoreCase).Trim();
-        static string ApplyLnSuffix(string text, double cut, bool osuSim = false)
+            => Regex.Replace((text ?? "").Trim(), @"\s*\((?:LN-[0-9]+(?:\.[0-9]+)?px(?:\s*·\s*(?:OsuSim|HitBar))?|OsuSim|HitBar)\)\s*$", "", RegexOptions.IgnoreCase).Trim();
+        static string ApplyLnSuffix(string text, double cut, bool osuSim = false, bool hitBarOnly = false)
         {
             string b = StripLnSuffix(text);
             if (b.Length == 0) b = "Key Skin";
-            if (osuSim && cut <= 0.5) return b + " (OsuSim)";
-            if (osuSim) return b + " (LN-" + Num(cut) + "px · OsuSim)";
+            string tag = osuSim ? "OsuSim" : hitBarOnly ? "HitBar" : null;
+            if (tag != null && cut <= 0.5) return b + " (" + tag + ")";
+            if (tag != null) return b + " (LN-" + Num(cut) + "px · " + tag + ")";
             return b + " (LN-" + Num(cut) + "px)";
         }
         static string CleanFileName(string raw, string fallback)
@@ -60,14 +61,14 @@ namespace KeySkin
         }
 
         public static Conversion.Result Adjust(string input, string output, Action<string> log,
-            double targetCutPx, double aspect = 16d / 9, string stockPath = null, OsuSimOptions osuSim = null)
+            double? targetCutPx, double aspect = 16d / 9, string stockPath = null, OsuSimOptions osuSim = null)
         {
-            double cut = Clamp(targetCutPx, 0, 300);
+            double cut = Clamp(targetCutPx ?? 60, 0, 300);
             var format = Conversion.DetectFormat(input);
             switch (format)
             {
                 case SkinFormat.OsuMania: return AdjustOsu(input, output, log, cut);
-                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, cut, osuSim);
+                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, !targetCutPx.HasValue && osuSim?.HasAnyOutput == true ? (double?)null : cut, osuSim);
                 default:
                     throw new InvalidDataException("Malody 4.x（4.3.7）引擎底层不支持无副作用的固定像素面尾缩短（裁剪拉伸会导致半空出现与变形，固定面尾黑遮罩会在高密短面条下遮挡面头与下方音符）；同版本投机取巧调整仅支持 osu!mania（.osk）与 Malody V（.msp）。如需在 Malody 中使用投机取巧，请选择「转为 Malody V」。");
             }
@@ -534,7 +535,7 @@ namespace KeySkin
         // =========================================================================
         // 2. Malody V -> Malody V (.msp)
         // =========================================================================
-        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double targetCut, OsuSimOptions osuSim = null)
+        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double? requestedCut, OsuSimOptions osuSim = null)
         {
             string sourcePath = ResolveSourcePath(input);
             string outDir = Path.GetFullPath(output);
@@ -543,7 +544,7 @@ namespace KeySkin
                 ? Path.GetFileName(sourcePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
                 : Path.GetFileNameWithoutExtension(sourcePath);
 
-            bool osuSimOn = osuSim != null && osuSim.Enabled;
+            bool osuSimOn = osuSim != null && osuSim.HasAnyOutput;
             var result = new Conversion.Result();
             using (var archive = new Archive(sourcePath, null, utf8Names: true))
             {
@@ -564,7 +565,6 @@ namespace KeySkin
                 int keys = meta.M(7).I(4);
                 string oldTitle = meta.S(1);
                 if (string.IsNullOrWhiteSpace(oldTitle)) oldTitle = fallbackName;
-                string newTitle = ApplyLnSuffix(oldTitle, targetCut, osuSimOn);
                 string creator = meta.S(3);
                 if (string.IsNullOrWhiteSpace(creator)) creator = "KeyBridge";
 
@@ -579,12 +579,21 @@ namespace KeySkin
                 if (cutMatch.Success && double.TryParse(cutMatch.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double sc))
                     detectedCut = Clamp(sc, 0, 300);
 
+                bool hasSim = existingLua.Contains(OsuSim.LuaMarkerBegin);
+                if (hasSim && !existingLua.Contains(OsuSim.LuaMarkerEnd))
+                    throw new InvalidDataException("原脚本的 OsuSim 区块不完整，已停止以保护原内容。");
+                if (hasSim && OsuSim.TryReadFromVAsm(asmBytes, new OsuSimOptions(), out double savedCut) && savedCut >= 0)
+                    detectedCut = savedCut;
+                double targetCut = requestedCut ?? detectedCut;
+                bool simFull = (osuSim != null && osuSim.Enabled) || (hasSim && !osuSimOn);
+                bool barOnly = !simFull && (osuSim != null && osuSim.ShowHitBar);
+                string newTitle = ApplyLnSuffix(oldTitle, targetCut, simFull, barOnly);
                 bool isLegacyBridgeWithoutLnCut = existingLua.Contains("local legacyBodies =") && !cutMatch.Success;
                 if (isLegacyBridgeWithoutLnCut)
                     throw new InvalidDataException("检测到旧版（v1.5.x 及以前）转换生成的 Malody V 皮肤，不含 lnCutPx 参数；请使用原 4.x / osu! 皮肤重新转换。");
 
                 string finalScriptRel = !string.IsNullOrEmpty(existingScriptRel) ? existingScriptRel : Skin.ScriptName;
-                string baseLua = StripBlock(existingLua, OsuSim.LuaMarkerBegin, OsuSim.LuaMarkerEnd);
+                string baseLua = osuSimOn ? StripBlock(existingLua, OsuSim.LuaMarkerBegin, OsuSim.LuaMarkerEnd) : existingLua;
                 string finalLua;
                 bool enableScript = targetCut > 0.5 || osuSimOn || !string.IsNullOrEmpty(existingScriptRel);
 
@@ -610,9 +619,23 @@ namespace KeySkin
                 Dictionary<string, byte[]> extraAssets = null;
                 if (osuSimOn)
                 {
-                    extraAssets = OsuSim.BuildDefaultJudge6Assets();
+                    extraAssets = OsuSim.BuildJudge6Assets(osuSim);
                     var judgeFiles = new[] { "kb_osu_j1.png", "kb_osu_j2.png", "kb_osu_j3.png", "kb_osu_j4.png", "kb_osu_j5.png", "kb_osu_j6.png" };
-                    extraMods = OsuSim.BuildModules(osuSim, targetCut, judgeFiles);
+                    var judgeSizes = new int[6, 2];
+                    for (int ji = 0; ji < 6; ji++)
+                    {
+                        string jf = judgeFiles[ji];
+                        byte[] jbytes = null;
+                        if (hasSim && !osuSim.HasExplicitJudgeOverride && archive.HasOwn(Archive.Resolve(rootDir, jf)))
+                        {
+                            try { jbytes = archive.Read(Archive.Resolve(rootDir, jf), 8 << 20); } catch { }
+                            extraAssets.Remove(jf);
+                        }
+                        if (jbytes == null && extraAssets.TryGetValue(jf, out var fb)) jbytes = fb;
+                        OsuSim.ReadPngSize(jbytes, out judgeSizes[ji, 0], out judgeSizes[ji, 1]);
+                    }
+                    OsuSim.AddHitBarFallbackAssets(extraAssets, osuSim);
+                    extraMods = OsuSim.BuildModules(osuSim, targetCut, judgeFiles, judgeSizes);
                     string simBlock = OsuSim.BuildLuaBlock();
                     // Insert OsuSim BEFORE SceneCleanup (or StandaloneBlock which ends with SceneCleanup)
                     // so SceneCleanup always wraps OsuSim's OnFinish and unsubscribes Camera.onPreCull on exit!
@@ -634,7 +657,7 @@ namespace KeySkin
                 int existingFeature = meta.I(25, 1);
                 int newFeature = enableScript ? (existingFeature | 2) : existingFeature;
                 if (osuSimOn) newFeature |= 6;
-                byte[] patchedAsm = PatchInfoAsm(asmBytes, newTitle, enableScript ? finalScriptRel : null, newFeature, extraMods, creator);
+                byte[] patchedAsm = PatchInfoAsm(asmBytes, newTitle, enableScript ? finalScriptRel : null, newFeature, extraMods, creator, hasSim && !osuSimOn ? (double?)targetCut : null);
 
                 // Self-verify patched protobuf
                 var verifyMsg = new VMsg(patchedAsm);
@@ -691,8 +714,10 @@ namespace KeySkin
 
                     string target = Conversion.Commit(tmp, outDir, stem, ".msp");
                     result.Files.Add(target);
-                    log(Program.InputName(sourcePath) + "   ·   Malody V 同版本投机取巧调整" + (keys > 0 ? "   ·   " + keys + "K" : ""));
-                    if (detectedCut > 0.5)
+                    log(Program.InputName(sourcePath) + "   ·   Malody V 同版本调整" + (keys > 0 ? "   ·   " + keys + "K" : ""));
+                    if (!requestedCut.HasValue)
+                        log("     · 沿用面尾缩短 " + Num(targetCut) + " px。");
+                    else if (detectedCut > 0.5)
                         log("     · 检测到原皮肤已设投机取巧（" + Num(detectedCut) + " px），已按绝对值更新为 " + Num(targetCut) + " px（未叠加）。");
                     else if (targetCut > 0.5)
                         log("     · 已注入轻量非侵入式面尾缩短模块（精确缩短 " + Num(targetCut) + " px，保留原面尾形状且不影响判定与帧数）。");
@@ -727,14 +752,14 @@ namespace KeySkin
             int start = text.IndexOf(beginMarker, StringComparison.Ordinal);
             if (start < 0) return text;
             int end = text.IndexOf(endMarker, start, StringComparison.Ordinal);
-            if (end < 0) return text.Substring(0, start);
+            if (end < 0) throw new InvalidDataException("脚本区块缺少结束标识 " + endMarker);
             int after = end + endMarker.Length;
             while (after < text.Length && (text[after] == '\r' || text[after] == '\n')) after++;
             return text.Substring(0, start) + text.Substring(after);
         }
 
         // Non-destructively patch Meta (field 1) and optionally replace/append KeyBridge OsuSim modules (field 3).
-        static byte[] PatchInfoAsm(byte[] asmBytes, string newTitle, string scriptName, int newFeature, List<Module> extraModules = null, string creator = "KeyBridge")
+        static byte[] PatchInfoAsm(byte[] asmBytes, string newTitle, string scriptName, int newFeature, List<Module> extraModules = null, string creator = "KeyBridge", double? keepSimCut = null)
         {
             var topFields = ReadProtoRawFields(asmBytes, 0, asmBytes.Length);
             bool stripManaged = extraModules != null;
@@ -757,6 +782,19 @@ namespace KeySkin
                         if (stripManaged && OsuSim.IsManagedRawModule(asmBytes, f.PayloadOffset, f.PayloadLength))
                             continue;
                         existingModules++;
+                        // An LN-only pass must keep the original HUD and its custom assets.
+                        // Change just the string value in ScriptVar, preserving IDs, layout and unknown fields.
+                        if (keepSimCut.HasValue && OsuSim.IsManagedRawModule(asmBytes, f.PayloadOffset, f.PayloadLength))
+                        {
+                            var bytes = new byte[f.PayloadLength];
+                            Buffer.BlockCopy(asmBytes, f.PayloadOffset, bytes, 0, bytes.Length);
+                            if (new VMsg(bytes).M(3).S(3) == OsuSim.VarLnCut)
+                            {
+                                var val = Utf8.GetBytes(keepSimCut.Value.ToString("0.##", CultureInfo.InvariantCulture));
+                                WriteBlob(ms, 3, ReplaceBlob(bytes, 12, v => ReplaceBlob(v, 2, _ => val)));
+                                continue;
+                            }
+                        }
                         ms.Write(asmBytes, f.RawStart, f.RawLength);
                     }
                     else
@@ -778,6 +816,31 @@ namespace KeySkin
                     }
                 }
                 return ms.ToArray();
+            }
+        }
+
+        static void WriteBlob(Stream stream, int id, byte[] data)
+        {
+            WriteVarint(stream, ((ulong)id << 3) | 2UL);
+            WriteVarint(stream, (ulong)data.Length);
+            stream.Write(data, 0, data.Length);
+        }
+
+        static byte[] ReplaceBlob(byte[] data, int id, Func<byte[],byte[]> transform)
+        {
+            using (var output = new MemoryStream())
+            {
+                bool seen = false;
+                foreach (var f in ReadProtoRawFields(data, 0, data.Length))
+                {
+                    if (f.Id != id || f.Wire != 2) { output.Write(data, f.RawStart, f.RawLength); continue; }
+                    var content = new byte[f.PayloadLength];
+                    Buffer.BlockCopy(data, f.PayloadOffset, content, 0, f.PayloadLength);
+                    WriteBlob(output, id, transform(content));
+                    seen = true;
+                }
+                if (!seen) WriteBlob(output, id, transform(new byte[0]));
+                return output.ToArray();
             }
         }
 
