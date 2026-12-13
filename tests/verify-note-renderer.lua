@@ -19,7 +19,8 @@ function callbacks:RemoveListener(f) assert(self.draw==f);self.draw=nil end
 function root:GetComponent() return {onAfterUpdate=callbacks} end
 local unity
 unity={SpriteRenderer='sr',Screen={width=1280,height=720},SpriteDrawMode={Tiled=2,Sliced=1},
- Vector2=v,Vector3=v,Vector4=v,SpriteMeshType={FullRect=0},Object={Destroy=function() end},
+ Vector2=v,Vector3=v,Vector4=v,Bounds=function(point,size) return {center=point,size=size} end,
+ SpriteMeshType={FullRect=0},Object={Destroy=function() end},
  Events={UnityAction=function(f) return f end},
  GameObject={Find=function(name)
     if name=='RootPlay/Camera' then return {GetComponent=function() return unity.Camera end} end

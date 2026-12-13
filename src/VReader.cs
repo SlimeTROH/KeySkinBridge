@@ -25,6 +25,7 @@ namespace KeySkin
         readonly int depth;
         VMsg() {}
         public VMsg(byte[] data):this(data,0,data.Length,0,new Budget()) {}
+        internal VMsg(byte[] data,int offset,int length):this(data,offset,length,0,new Budget()) {}
         static InvalidDataException Bad() => new InvalidDataException("info.asm 的 Protobuf 数据损坏或不完整。");
         static ulong Var(byte[] bytes,ref int pos,int end)
         {
@@ -42,7 +43,7 @@ namespace KeySkin
         VMsg(byte[] bytes,int pos,int length,int level,Budget max)
         {
             data=bytes;budget=max;depth=level;
-            if(level>24) throw Bad();
+            if(level>24 || pos<0 || length<0 || pos>bytes.Length-length) throw Bad();
             int end=pos+length;
             while(pos<end)
             {

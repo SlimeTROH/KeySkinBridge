@@ -1,28 +1,58 @@
 -- Standalone non-destructive LN tail shortening for any native Malody V skin.
--- Zero-allocation hot path for IL2CPP/xLua (zero UnityEngine.*Wrap):
+-- Reuse value types in the IL2CPP/xLua render path.
 --   1. Subscribes to NoteLayer.onAfterUpdate + List<T>._version to track active hold notes.
---   2. Samples NoteLayer:CalculateDeltaY just twice per frame (pure doubles) to cull off-screen
---      lookahead holds and compute hold heights with ZERO Vector2/Vector3 struct boxing!
+--   2. Sample NoteLayer:CalculateDeltaY twice per non-empty frame. Cache the
+--      actual widget distances for chords, including nonlinear 3D projections.
 --   3. Checks PlayKeyTrackScaledObject once on note root (native V prefabs have root scale = 1
 --      even on 3D tilted tracks) so Transform.localScale is never boxed per frame.
---   4. Drives UISpriteRect:UpdateSpriteSize() directly from pre-allocated sizeDelta constants
---      (v2TailCut / v2Zero / cachedSdVec / cachedTpVec) -> ZERO per-frame Lua userdata/GC churn!
+--   4. Drive UISpriteRect from reusable sizeDelta and position vectors.
 -- Wrap in a local function so LnCutStandalone never consumes the host chunk's 200-local budget.
 local function installKeyBridgeLnCut()
     local lnCutPx=LN_CUT_PX
     local prevInit,prevRetry,prevInput,prevUpdate,prevFinish=Init,OnRetry,OnInput,Update,OnFinish
     local abs=math.abs
     local unity,root,camera,widget,layer,screen,v2,v3,spriteType,uiRectType,scaledType,simple
-    local vZero,vUp100,v2Zero,v2TailCut,v2BodyHalfCut
+    local vZero,vUp100,vUp1000,v2Zero,v2TailCut,v2BodyHalfCut
     local beforeCb,afterCb,afterUpdateCb
     local poolField,versionField,lastPool,lastVersion,lastChildCount
     local viewType,szuField,speedFactor=nil,nil,1.0
-    local laneDown,pendingRelease,hasPendingRelease={},{},false
+    local byLane,pendingRelease,hasPendingRelease={},{},false
     local hasScaleComp,hasAffine,hasSeenInput=true,false,false
     local cache,activeHolds,saved={},{},{}
     local cachedCount,activeHoldCount,savedCount=0,0,0
     local lastW,lastH,cachedBaseCut,cachedTopY,cutTick=0,0,0,1e9,0
     local lastTailCutUnits=-1
+    local distKeys,distValues,distStamp={},{},{}
+    local distFrame,sharedRevision,linearScale,linearViewport=0,nil,nil,false
+    local lastDistance
+    local function exactDistance(delta)
+        -- Bounded frame-local cache. Keep the original coordinate as the key,
+        -- so overlapping lanes with different speed factors never alias.
+        local slot=math.floor(delta*4)%257+1
+        if distStamp[slot]==distFrame and distKeys[slot]==delta then return distValues[slot] end
+        local value=widget:GetNoteDistanceFromDeltaY(delta,true)
+        distKeys[slot],distValues[slot],distStamp[slot]=delta,value,distFrame
+        return value
+    end
+    local function distance(delta)
+        if linearScale and delta>=-450 and delta<=2000 then return delta*linearScale end
+        return exactDistance(delta)
+    end
+    local function sampleProjection()
+        -- V's perspective compensation may curve and clamp this map. Only
+        -- interpolate inside the tested range, and recheck after a speed change.
+        local d=widget:GetNoteDistanceFromDeltaY(632.5,true)
+        if d<=0 then linearScale=nil; return end
+        local scale=d/632.5
+        if lastDistance==d and cutTick~=0 and distFrame%30~=0 then return end
+        lastDistance=d
+        linearScale=nil
+        if abs(widget:GetNoteDistanceFromDeltaY(316.25,true)-d*.5)<.002
+            and abs(widget:GetNoteDistanceFromDeltaY(2000,true)-2000*scale)<.005
+            and abs(widget:GetNoteDistanceFromDeltaY(-450,true)+450*scale)<.005 then
+            linearScale=scale
+        end
+    end
 
     local function restoreCut(safe)
         if savedCount==0 then return end
@@ -61,8 +91,11 @@ local function installKeyBridgeLnCut()
         local p0=camera:WorldToViewportPoint(root:TransformPoint(vZero))
         local p1=camera:WorldToViewportPoint(root:TransformPoint(vUp100))
         local dy=abs(p1.y-p0.y)
+        linearViewport=false
         local cut=0
         if dy>0.0001 then
+            local p2=camera:WorldToViewportPoint(root:TransformPoint(vUp1000))
+            linearViewport=p1.y>p0.y and abs(p2.y-p0.y-10*dy)<.0001
             cut=lnCutPx/(dy*7.2)
             local topUnits=((1.15-p0.y)/dy)*100
             if topUnits>100 then cachedTopY=topUnits else cachedTopY=1e9 end
@@ -86,9 +119,8 @@ local function installKeyBridgeLnCut()
         if sp and sp~=e.sprite then
             e.sprite=sp
             e.isSimple=(bsr.drawMode==simple)
-            local r=sp.rect
-            e.spPivotY=(r.height>0) and (sp.pivot.y/r.height) or 0.5
             if e.isSimple then
+                local r=sp.rect
                 e.ppuDivH=(r.height>0) and (sp.pixelsPerUnit/r.height) or 0
             else
                 local sy=abs(e.bodyTr.localScale.y)
@@ -98,9 +130,7 @@ local function installKeyBridgeLnCut()
         end
     end
 
-    local function readHoldTiming(e)
-        if not e.view or not szuField then return end
-        local carrier=szuField:GetValue(e.view)
+    local function readHoldTiming(e,carrier)
         if not carrier then return end
         e.lane=(carrier.syf or 0)+1
         if type(carrier.ikf)=='number' then
@@ -121,19 +151,21 @@ local function installKeyBridgeLnCut()
 
     local function scanActiveHolds(force)
         local count=root.childCount
-        if (not force) and versionField then
-            local pool=poolField:GetValue(layer)
+        local pool,ver
+        local shared=notePool and notePool.root==root and notePool.count==count and notePool.items
+        if shared and notePool.revision then
+            if not force and sharedRevision==notePool.revision then return end
+            pool=shared
+        elseif versionField then
+            pool=poolField:GetValue(layer)
             if pool then
-                local ver=versionField:GetValue(pool)
-                if pool==lastPool and ver==lastVersion and count==lastChildCount then
+                ver=versionField:GetValue(pool)
+                if not force and pool==lastPool and ver==lastVersion and count==lastChildCount then
                     return
                 end
-                lastPool,lastVersion,lastChildCount=pool,ver,count
-            else
-                lastPool=nil
             end
         end
-        if count<cachedCount then
+        if count<cachedCount or pool~=lastPool then
             cache={}
             cachedCount=0
         end
@@ -148,24 +180,6 @@ local function installKeyBridgeLnCut()
             local bodyUi=(bodyTr and uiRectType) and bodyTr:GetComponent(uiRectType) or nil
             local view=viewType and tr:GetComponent(viewType) or nil
             local rootScaled=(hasScaleComp and scaledType and tr:GetComponent(scaledType)~=nil) or false
-            local bodyZero,bodySdZero=false,false
-            local origBp,origBpX,origBpY=nil,0,0
-            local origSd,origSdX,origSdY=nil,0,0
-            if bodyTr then
-                local bp=bodyTr.anchoredPosition
-                origBp,origBpX,origBpY=bp,bp.x,bp.y
-                bodyZero=(abs(origBpX)<0.001 and abs(origBpY)<0.001)
-                local bsd=bodyTr.sizeDelta
-                origSd,origSdX,origSdY=bsd,bsd.x,bsd.y
-                bodySdZero=(abs(origSdX)<0.001 and abs(origSdY)<0.001)
-            end
-            local tailZero=false
-            local origTp,origTpX,origTpY=nil,0,0
-            if tailTr then
-                local tp=tailTr.anchoredPosition
-                origTp,origTpX,origTpY=tp,tp.x,tp.y
-                tailZero=(abs(origTpX)<0.001 and abs(origTpY)<0.001)
-            end
             cache[i]={
                 tr=tr,
                 view=view,
@@ -175,19 +189,11 @@ local function installKeyBridgeLnCut()
                 bodyGo=bodyTr and bodyTr.gameObject or nil,
                 bodySr=bodySr,
                 bodyUi=bodyUi,
-                bodyZero=bodyZero,
-                bodySdZero=bodySdZero,
-                origBp=origBp,origBpX=origBpX,origBpY=origBpY,
-                origSd=origSd,origSdX=origSdX,origSdY=origSdY,
-                bodyPivotY=bodyTr and bodyTr.pivot.y or 0,
                 tailTr=tailTr,
-                tailGo=tailTr and tailTr.gameObject or nil,
                 tailSr=tailSr,
-                tailZero=tailZero,
-                origTp=origTp,origTpX=origTpX,origTpY=origTpY,
                 wasActive=false,startMs=0,endMs=0,lane=1,wasHeld=false,everHeld=false,vanished=false,
                 hasY=false,startY=0,endY=0,hs=1,
-                sprite=nil,isSimple=false,spPivotY=0.5,ppuDivH=0,cachedBodySy=1,
+                sprite=nil,isSimple=false,ppuDivH=0,cachedBodySy=1,
                 lastOrigX=nil,lastOrigY=nil,lastOrigZ=nil,lastCutU=nil,cachedCutVec=nil,
                 lastSdCut=nil,cachedSdVec=nil,
                 lastBpShift=nil,cachedBpVec=nil,
@@ -198,45 +204,74 @@ local function installKeyBridgeLnCut()
         cachedCount=count
 
         local n=0
+        for _,row in pairs(byLane) do row.n=0 end
         for i=0,count-1 do
             local e=cache[i]
-            if e.bodySr and e.bodyGo.activeInHierarchy and (e.bodySr.enabled or (e.tailSr and e.tailSr.enabled)) then
+            local entry=shared and shared[i]
+            if (not entry or (entry.active and entry.hold)) and e.bodySr and e.bodyGo.activeInHierarchy and (e.bodySr.enabled or (e.tailSr and e.tailSr.enabled)) then
                 syncEntrySprite(e)
-                if not e.wasActive then
+                -- V can retire and reassign a hold without an inactive frame.
+                -- Test identity on pool changes, not just the active bit.
+                local id=entry and entry.note
+                local carrier
+                if not id then
+                    carrier=e.view and szuField and szuField:GetValue(e.view)
+                    id=carrier
+                end
+                if not e.wasActive or e.carrier~=id then
+                    e.carrier=id
+                    if not carrier and e.view and szuField then carrier=szuField:GetValue(e.view) end
                     e.wasActive=true
                     e.wasHeld,e.everHeld,e.vanished=false,false,false
-                    e.startMs,e.endMs=0,0
+                    e.startMs,e.endMs,e.lane=0,0,1
                     e.hasY=false
-                    if (not e.bodySdZero) and e.bodyTr then
+                    if e.bodyTr then
                         local bsd=e.bodyTr.sizeDelta
                         e.origSd,e.origSdX,e.origSdY,e.lastSdCut=bsd,bsd.x,bsd.y,nil
-                    end
-                    if (not e.bodyZero) and e.bodyTr then
+                        e.bodySdZero=abs(bsd.x)<.001 and abs(bsd.y)<.001
                         local bp=e.bodyTr.anchoredPosition
                         e.origBp,e.origBpX,e.origBpY,e.lastBpShift=bp,bp.x,bp.y,nil
+                        e.bodyZero=abs(bp.x)<.001 and abs(bp.y)<.001
+                        e.bodyPivotY=e.bodyTr.pivot.y
                     end
-                    if (not e.tailZero) and e.tailTr then
+                    if e.tailTr then
                         local tp=e.tailTr.anchoredPosition
                         e.origTp,e.origTpX,e.origTpY,e.lastTpCut=tp,tp.x,tp.y,nil
+                        e.tailZero=abs(tp.x)<.001 and abs(tp.y)<.001
                     end
-                    pcall(readHoldTiming,e)
+                    pcall(readHoldTiming,e,carrier)
+                end
+                if e.endMs>e.startMs then
+                    local row=byLane[e.lane]
+                    if not row then row={n=0};byLane[e.lane]=row end
+                    row.n=row.n+1
+                    row[row.n]=e
                 end
                 n=n+1
                 activeHolds[n]=e
             else
-                e.wasActive=false
+                e.wasActive,e.carrier=false,nil
             end
+        end
+        for _,row in pairs(byLane) do
+            for i=#row,row.n+1,-1 do row[i]=nil end
         end
         for i=n+1,activeHoldCount do activeHolds[i]=nil end
         activeHoldCount=n
+        sharedRevision=shared and notePool.revision or nil
+        lastPool,lastVersion,lastChildCount=pool,ver,count
     end
 
     local function applyCut()
         if lnCutPx<=0.5 then return end
+        if root.childCount~=cachedCount or (not afterUpdateCb and
+            (not sharedRevision or not notePool or notePool.revision~=sharedRevision)) then
+            scanActiveHolds(false)
+        end
+        if activeHoldCount==0 then return end
         local baseCut,topY=refreshMetrics()
         if baseCut<=0.01 then return end
-        if not afterUpdateCb then scanActiveHolds(true) end
-        if activeHoldCount==0 then return end
+        distFrame=distFrame+1
 
         local dy0,dScale,useFrameAff=0,0,false
         if hasAffine then
@@ -244,6 +279,7 @@ local function installKeyBridgeLnCut()
             local dy1=layer:CalculateDeltaY(632.5,1,false)
             dScale=(dy1-dy0)/632.5
             useFrameAff=(abs(dScale)>1e-6)
+            if useFrameAff and activeHoldCount>=8 then sampleProjection() else linearScale,lastDistance=nil,nil end
         end
 
         for idx=1,activeHoldCount do
@@ -253,7 +289,7 @@ local function installKeyBridgeLnCut()
             local hDy,tDy=0,0
             if useAff then
                 hDy=(dy0+dScale*e.startY)*e.hs
-                if hDy>1200 then goto nextHold end
+                if hDy>1200 or (linearScale and linearViewport and hDy*linearScale>topY) then goto nextHold end
                 tDy=(dy0+dScale*e.endY)*e.hs
                 if tDy<-450 then goto nextHold end
             else
@@ -274,12 +310,13 @@ local function installKeyBridgeLnCut()
             rec.hasTailPos=false
             rec.syncUi=false
 
+            -- Register before mutating so a failed native call can be unwound.
+            savedCount=savedCount+1
+            saved[savedCount]=rec
             if e.vanished then
                 if headSr and headSr.enabled then headSr.enabled=false; rec.hidHead=true end
                 if bodySr and bodySr.enabled then bodySr.enabled=false; rec.hidBody=true end
                 if tailSr and tailSr.enabled then tailSr.enabled=false; rec.hidTail=true end
-                savedCount=savedCount+1
-                saved[savedCount]=rec
             else
                 local noteSy=1
                 if e.rootScaled then
@@ -291,14 +328,24 @@ local function installKeyBridgeLnCut()
                 local hideAll=false
                 local usedUiFast=false
                 if (not e.isSimple) and e.bodyUi and useAff then
-                    -- Zero-allocation fast path: pure float height check + UISpriteRect C++ sync
+                    -- Preserve the engine's clamped distance, including 3D.
                     usedUiFast=true
-                    local tDist=widget:GetNoteDistanceFromDeltaY(tDy,true)
+                    local tDist=distance(tDy)
+                    -- Match native rounding around the visibility thresholds.
+                    if linearScale and (abs(tDist-cutUnits-.05)<.02 or abs(tDist-cutUnits-20)<.02) then
+                        tDist=exactDistance(tDy)
+                    end
                     if hDy>0 then
-                        local hDist=widget:GetNoteDistanceFromDeltaY(hDy,true)
+                        local hDist=distance(hDy)
+                        if linearScale and abs(tDist-hDist-cutUnits-.05)<.02 then
+                            tDist,hDist=exactDistance(tDy),exactDistance(hDy)
+                        end
                         if (tDist-hDist)<=cutUnits+0.05 then hideAll=true end
                     elseif tDist<=cutUnits+20 then
-                        local hDistRaw=widget:GetNoteDistanceFromDeltaY(hDy,true)
+                        local hDistRaw=distance(hDy)
+                        if linearScale and abs(tDist-hDistRaw-cutUnits-.05)<.02 then
+                            tDist,hDistRaw=exactDistance(tDy),exactDistance(hDy)
+                        end
                         if (tDist-hDistRaw)<=cutUnits+0.05 then
                             hideAll=true
                         elseif e.wasHeld then
@@ -319,10 +366,12 @@ local function installKeyBridgeLnCut()
                             local sy=(sc.y<0 and -1 or 1)*((h-cutUnits)*e.ppuDivH)
                             if e.lastOrigX~=sc.x or e.lastOrigY~=sc.y or e.lastOrigZ~=sc.z or e.lastCutU~=cutUnits then
                                 e.lastOrigX,e.lastOrigY,e.lastOrigZ,e.lastCutU=sc.x,sc.y,sc.z,cutUnits
-                                e.cachedCutVec=v3(sc.x,sy,sc.z)
+                                local vec=e.cutScale or v3(0,0,0)
+                                vec.x,vec.y,vec.z=sc.x,sy,sc.z
+                                e.cutScale=vec
                             end
                             rec.bodyScale,rec.hasScale=sc,true
-                            bodyTr.localScale=e.cachedCutVec
+                            bodyTr.localScale=e.cutScale
                         end
                     end
                 else
@@ -334,7 +383,9 @@ local function installKeyBridgeLnCut()
                     else
                         if e.lastOrigX~=cur.x or e.lastOrigY~=cur.y or e.lastCutU~=cutSizeY then
                             e.lastOrigX,e.lastOrigY,e.lastCutU=cur.x,cur.y,cutSizeY
-                            e.cachedCutVec=v2(cur.x,cur.y-cutSizeY)
+                            local vec=e.cachedCutVec or v2(0,0)
+                            vec.x,vec.y=cur.x,cur.y-cutSizeY
+                            e.cachedCutVec=vec
                         end
                         rec.bodySize,rec.hasSize=cur,true
                         bodySr.size=e.cachedCutVec
@@ -342,8 +393,7 @@ local function installKeyBridgeLnCut()
                 end
 
                 if hideAll then
-                    bodySr.enabled=false
-                    rec.hidBody=true
+                    if bodySr.enabled then bodySr.enabled=false;rec.hidBody=true end
                     if tailSr and tailSr.enabled then
                         tailSr.enabled=false
                         rec.hidTail=true
@@ -355,7 +405,8 @@ local function installKeyBridgeLnCut()
                     else
                         if e.lastSdCut~=cutUnits or not e.cachedSdVec then
                             e.lastSdCut=cutUnits
-                            e.cachedSdVec=v2(e.origSdX,e.origSdY-cutUnits)
+                            e.cachedSdVec=e.cachedSdVec or v2(0,0)
+                            e.cachedSdVec.x,e.cachedSdVec.y=e.origSdX,e.origSdY-cutUnits
                         end
                         rec.bodyDelta,rec.hasDelta=e.origSd,true
                         bodyTr.sizeDelta=e.cachedSdVec
@@ -368,7 +419,8 @@ local function installKeyBridgeLnCut()
                         else
                             if e.lastBpShift~=bodyShift or not e.cachedBpVec then
                                 e.lastBpShift=bodyShift
-                                e.cachedBpVec=v2(e.origBpX,e.origBpY-bodyShift)
+                                e.cachedBpVec=e.cachedBpVec or v2(0,0)
+                                e.cachedBpVec.x,e.cachedBpVec.y=e.origBpX,e.origBpY-bodyShift
                             end
                             rec.bodyPos,rec.hasBodyPos=e.origBp,true
                             bodyTr.anchoredPosition=e.cachedBpVec
@@ -385,15 +437,14 @@ local function installKeyBridgeLnCut()
                         else
                             if e.lastTpCut~=cutUnits or not e.cachedTpVec then
                                 e.lastTpCut=cutUnits
-                                e.cachedTpVec=v2(e.origTpX,e.origTpY-cutUnits)
+                                e.cachedTpVec=e.cachedTpVec or v2(0,0)
+                                e.cachedTpVec.x,e.cachedTpVec.y=e.origTpX,e.origTpY-cutUnits
                             end
                             rec.tailPos,rec.hasTailPos=e.origTp,true
                             tailTr.anchoredPosition=e.cachedTpVec
                         end
                     end
                 end
-                savedCount=savedCount+1
-                saved[savedCount]=rec
             end
             ::nextHold::
         end
@@ -416,9 +467,10 @@ local function installKeyBridgeLnCut()
         cachedCount,activeHoldCount,savedCount=0,0,0
         lastW,lastH,cachedBaseCut,cachedTopY,cutTick,lastTailCutUnits=0,0,0,1e9,0,-1
         poolField,versionField,lastPool,lastVersion,lastChildCount=nil,nil,nil,nil,nil
+        sharedRevision,linearScale,lastDistance=nil,nil,nil
         viewType,szuField,uiRectType,scaledType=nil,nil,nil,nil
         hasAffine,hasSeenInput=false,false
-        laneDown,pendingRelease,hasPendingRelease={},{},false
+        byLane,pendingRelease,hasPendingRelease={},{},false
         root,camera,widget,layer,screen=nil,nil,nil,nil,nil
     end
 
@@ -438,7 +490,7 @@ local function installKeyBridgeLnCut()
             unity=CS.UnityEngine
             screen=unity.Screen
             v2,v3=unity.Vector2,unity.Vector3
-            vZero,vUp100,v2Zero=v3(0,0,0),v3(0,100,0),v2(0,0)
+            vZero,vUp100,vUp1000,v2Zero=v3(0,0,0),v3(0,100,0),v3(0,1000,0),v2(0,0)
             spriteType=typeof(unity.SpriteRenderer)
             pcall(function() uiRectType=typeof(CS.Malody.UI.UISpriteRect) end)
             pcall(function() scaledType=typeof(CS.Malody.Scene.Play.PlayKeyTrackScaledObject) end)
@@ -503,10 +555,18 @@ local function installKeyBridgeLnCut()
                             poolField,versionField=pf,vf
                         end
                     end
-                    afterUpdateCb=function()
-                        pcall(scanActiveHolds,false)
+                    -- In bridge-native mode NoteBehavior publishes the complete
+                    -- snapshot after this listener. Consume it once at pre-cull.
+                    if notePool then return end
+                    local callback=function()
+                        local success,reason=pcall(scanActiveHolds,false)
+                        if not success then
+                            detach()
+                            Game:Log('KeyBridge LN pool: '..tostring(reason))
+                        end
                     end
-                    layer.onAfterUpdate:AddListener(afterUpdateCb)
+                    layer.onAfterUpdate:AddListener(callback)
+                    afterUpdateCb=callback
                 end
             end)
             hasAffine=(layer~=nil and layer.CalculateDeltaY~=nil and widget~=nil and widget.GetNoteDistanceFromDeltaY~=nil)
@@ -524,30 +584,29 @@ local function installKeyBridgeLnCut()
             cameraListener('onPostRender',afterCb,true)
             scanActiveHolds(true)
         end)
-        if not ok then Game:Log('KeyBridge LN cut: '..tostring(err)) end
+        if not ok then detach();Game:Log('KeyBridge LN cut: '..tostring(err)) end
     end
 
     function OnInput(...)
         if prevInput then prevInput(...) end
         if lnCutPx<=0.5 then return end
-        hasSeenInput=true
-        if activeHoldCount==0 then return end
         local ev=Game:InputEvent()
         if not ev then return end
+        hasSeenInput=true
+        if activeHoldCount==0 then return end
         local typ,col=ev:Type(),ev:HitX()
-        if not col or col<1 then return end
+        local row=byLane[col]
+        if not row or row.n==0 then return end
         if typ==1 then
-            laneDown[col]=true
             local nowMs=Game:Time()
-            for idx=1,activeHoldCount do
-                local e=activeHolds[idx]
-                if e.lane==col and (not e.vanished) and e.endMs>e.startMs and nowMs>=e.startMs-200 and nowMs<=e.endMs+400 then
+            for idx=1,row.n do
+                local e=row[idx]
+                if not e.vanished and nowMs>=e.startMs-200 and nowMs<=e.endMs+400 then
                     e.wasHeld=true
                     e.everHeld=true
                 end
             end
         elseif typ==3 then
-            laneDown[col]=false
             pendingRelease[col]=Game:Time()
             hasPendingRelease=true
         end
@@ -560,9 +619,10 @@ local function installKeyBridgeLnCut()
         local fn=_kbOsuHoldInfo
         for col,relMs in pairs(pendingRelease) do
             pendingRelease[col]=nil
-            for idx=1,activeHoldCount do
-                local e=activeHolds[idx]
-                if e.lane==col and (not e.vanished) and e.endMs>e.startMs and (e.wasHeld or (e.everHeld and fn)) then
+            local row=byLane[col]
+            for idx=1,row and row.n or 0 do
+                local e=row[idx]
+                if not e.vanished and (e.wasHeld or (e.everHeld and fn)) then
                     local dismiss=fn and fn(col,e.startMs,e.endMs,relMs,false)
                     if dismiss==nil then dismiss=(e.endMs-relMs)<=240*speedFactor end
                     if dismiss then
@@ -577,11 +637,11 @@ local function installKeyBridgeLnCut()
 
     function OnRetry(...)
         if prevRetry then prevRetry(...) end
-        laneDown,pendingRelease,hasPendingRelease={},{},false
-        for i=0,cachedCount-1 do
-            local e=cache[i]
-            if e then e.wasActive,e.wasHeld,e.everHeld,e.vanished,e.hasY=false,false,false,false,false end
-        end
+        restoreCut(true)
+        byLane,pendingRelease,hasPendingRelease={},{},false
+        lastVersion,lastPool,lastChildCount,hasSeenInput,sharedRevision=nil,nil,nil,false,nil
+        cache,activeHolds,cachedCount,activeHoldCount={},{},0,0
+        cachedBaseCut=0
     end
 
     function OnFinish(...)

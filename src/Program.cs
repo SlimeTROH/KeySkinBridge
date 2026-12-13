@@ -10,8 +10,8 @@ using System.Text;
 [assembly:AssemblyTitle("Malody & osu!mania 皮肤双向转换器")]
 [assembly:AssemblyDescription("Malody 4.x ↔ Malody V ↔ osu!mania（直轨） · 支持投机取巧调整")]
 [assembly:AssemblyCompany("SlimeTROH · Gemini · GPT · Anson_98")]
-[assembly:AssemblyVersion("2.1.2.0")]
-[assembly:AssemblyFileVersion("2.1.2.0")]
+[assembly:AssemblyVersion("2.1.3.0")]
+[assembly:AssemblyFileVersion("2.1.3.0")]
 namespace KeySkin
 {
     internal static class Program
@@ -162,9 +162,9 @@ namespace KeySkin
                     {
                         if(++i>=args.Length || string.IsNullOrWhiteSpace(args[i]))
                         { Console.Error.WriteLine("--osu-judge-source 需要指定 osu! 皮肤路径（.osk / 文件夹 / skin.ini）。"); return 2; }
-                        if(!OsuSim.TryExtractJudge6FromOsuSkin(args[i],out _,out _,out _,out string jErr))
+                        if(!osuSim.ImportJudge(args[i],out string jErr))
                         { Console.Error.WriteLine(jErr); return 2; }
-                        osuSim.Enabled=true; osuSim.ShowJudge6=true; osuSim.JudgeSourcePath=Path.GetFullPath(args[i]); continue;
+                        osuSim.Enabled=true; osuSim.ShowJudge6=true; continue;
                     }
                     if(args[i]=="--osu-od")
                     {
@@ -247,7 +247,7 @@ namespace KeySkin
                     try {
                         var fmt=Conversion.DetectFormat(f);
                         double factor=Conversion.Factor(fmt,target,native,args.Contains("--thickness")?(int?)thickness:null);
-                        if(Conversion.Convert(f,output??Conversion.DefaultOutput(f,target),target,Console.WriteLine,factor,aspect,stock,native,judgeMode,lnCutPx,osuSim.HasAnyOutput?osuSim:null).Failed>0) code=1;
+                        if(Conversion.Convert(f,output??Conversion.DefaultOutput(f,target,fmt),target,Console.WriteLine,factor,aspect,stock,native,judgeMode,lnCutPx,osuSim.HasAnyOutput?osuSim:null).Failed>0) code=1;
                     }
                     catch(Exception ex) { Console.Error.WriteLine(InputName(f)+"："+ex.Message); code=1; }
                 }

@@ -9,7 +9,7 @@ do
     local fields,items,watch={},{},{}
     local ready=false
     local poolField,versionField,lastPool,lastVersion,lastCount
-    local pending={}
+    local pending,live={},{}
 
     local function field(obj,name)
         local f=fields[name]
@@ -32,8 +32,7 @@ do
         view.holdHeadType=wanted
     end
 
-    local function follow(view,entry)
-        local note=entry.note
+    local function follow(view,note)
         if watch[view] then
             if watch[view]~=note then watch[view]=nil
             elseif note and view.holdHeadType~=mode.None and field(view,'cpx'):GetValue(view).headRatio>=1 then
@@ -49,19 +48,28 @@ do
         -- adding/removing live views before raising onAfterUpdate. An
         -- allocation and a retirement can leave Count unchanged, but both
         -- change List<T>._version. Read-only hint, never alter the list.
+        local pool,version
         if versionField then
-            local pool=lastPool
-            if not pool or count==0 then pool=poolField:GetValue(layer) end
+            -- A retry/scene rebuild can replace the list without changing its
+            -- count or version. Checking the reference costs one read per frame,
+            -- independent of the number of notes.
+            pool=poolField:GetValue(layer)
             if pool then
-                local version=versionField:GetValue(pool)
+                version=versionField:GetValue(pool)
                 if pool==lastPool and version==lastVersion and count==lastCount then
-                    for view,entry in pairs(pending) do follow(view,entry) end
+                    for view,note in pairs(pending) do follow(view,note) end
                     return
                 end
-                lastPool,lastVersion,lastCount=pool,version,count
-            else lastPool=nil end
+            end
         end
-        if lastCount and count<lastCount then items={} end
+        -- Test the old count BEFORE publishing the new snapshot. A removal
+        -- shifts sibling indices, so even entries below count may be different.
+        if lastCount and (count<lastCount or pool~=lastPool) then
+            items,live={},{}
+            pending={}
+            if pool~=lastPool then watch={} end
+        end
+        local n=0
         for i=0,count-1 do
             local entry=items[i]
             local tr
@@ -73,6 +81,7 @@ do
             end
             local view=entry.view
             entry.active=entry.go.activeInHierarchy
+            if entry.active then n=n+1; live[n]=i end
             if view and entry.active then
                 local note=field(view,'szw'):GetValue(view)
                 if entry.note~=note then
@@ -84,23 +93,30 @@ do
                     if entry.hold and rule and rule.hold then configure(view,rule) end
                 end
                 if watch[view] then
-                    pending[view]=entry
-                    follow(view,entry)
+                    pending[view]=entry.note
+                    follow(view,entry.note)
                 else pending[view]=nil end
             else
-                entry.lane,entry.note=nil,nil
+                entry.lane,entry.note,entry.hold=nil,nil,nil
                 if view then watch[view]=nil;pending[view]=nil end
             end
         end
+        lastPool,lastVersion,lastCount=pool,version,count
         if notePool and listener then
             notePool.root,notePool.count,notePool.items,notePool.sync=root,count,items,allocated
+            notePool.live,notePool.liveCount=live,n
+            notePool.revision=(notePool.revision or 0)+1
             if notePool.chords then notePool.chords(items) end
             if notePool.tiles then notePool.tiles(items,count) end
         end
     end
 
     local function detach()
-        if notePool then notePool.items,notePool.ticking,notePool.sync=nil,nil,nil end
+        if notePool then
+            notePool.items,notePool.ticking,notePool.sync=nil,nil,nil
+            notePool.live,notePool.liveCount,notePool.count=nil,nil,nil
+        end
+        live={}
         pending,poolField,versionField,lastPool,lastVersion,lastCount={},nil,nil,nil,nil,nil
         if listener then
             local old=listener;listener=nil
@@ -191,7 +207,7 @@ do
                 local note=field(view,'szw'):GetValue(view)
                 if note then
                     watch[view]=note
-                    pending[view]={note=note}
+                    pending[view]=note
                 end
             end
         elseif grade==4 or (rule.flags%2==0 and grade>=1 and grade<=3) then
@@ -211,8 +227,8 @@ do
         if not listener then refresh() end
     end
     function OnRetry()
-        if notePool then notePool.items=nil end
-        pending,lastPool={},nil
+        if notePool then notePool.items,notePool.count,notePool.live=nil,nil,nil end
+        pending,live,lastPool,lastVersion,lastCount={},{},nil,nil,nil
         items,watch={},{}
         if prevRetry then prevRetry() end
     end

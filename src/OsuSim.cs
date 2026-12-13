@@ -7,7 +7,6 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Text;
 
 namespace KeySkin
 {
@@ -33,7 +32,25 @@ namespace KeySkin
         public bool ShowResultCard = true; // true = show floating osu!mania result card on natural song finish (click to close / auto-clear)
         public bool ShowHitBar = false; // true = show centered osu!-style real-time Hit Error Bar (standalone uses Malody Judge A-E; with OsuSim uses osu! OD)
         public string JudgePreset = "default"; // Built-in 6-tier judge icon preset: default | otya | laba | plumbum | cowson | genshin
-        public string JudgeSourcePath = "";    // Optional external osu! skin (.osk / .zip / folder / skin.ini) supplying 6-tier judge PNGs
+        // Snapshot the six imported images with the settings. A multi-K batch and
+        // its preview share these immutable PNGs, never a file handle or a global path cache.
+        public string JudgeSourcePath { get; private set; } = "";
+        internal byte[][] JudgeSource { get; private set; }
+        internal string JudgeSourceLabel { get; private set; }
+        public void ClearJudge()
+        {
+            JudgeSourcePath = "";
+            JudgeSource = null;
+            JudgeSourceLabel = null;
+        }
+        public bool ImportJudge(string path, out string error)
+        {
+            if (!OsuSim.TryExtractJudge6FromOsuSkin(path, out var images, out var name, out var count, out error)) return false;
+            JudgeSourcePath = Path.GetFullPath(path.Trim());
+            JudgeSource = images;
+            JudgeSourceLabel = name + "（" + count + "/6 档）";
+            return true;
+        }
         public bool HasAnyOutput => Enabled || ShowHitBar;
         public bool HasExplicitJudgeOverride =>
             !string.IsNullOrWhiteSpace(JudgeSourcePath) ||
@@ -228,21 +245,8 @@ namespace KeySkin
                 {
                     var osu = new OsuSkin(archive, fallbackName);
                     skinName = string.IsNullOrWhiteSpace(osu.Name) ? fallbackName : osu.Name;
-                    OsuManiaSection sec = null;
-                    if (osu.Mania.ContainsKey(4)) sec = osu.Mania[4];
-                    else if (osu.Mania.Count > 0) sec = osu.Mania.OrderBy(k => k.Key).First().Value;
-                    for (int gi = 0; gi < 6; gi++)
-                    {
-                        string keyPath = sec != null ? sec.GetImage(OsuIniGradeKeys[gi]) : null;
-                        var sp = osu.ResolveAnimation(keyPath, OsuDefGradeNames[gi], allowAnim: false).First;
-                        if ((sp == null || sp.IsTransparent) && !string.IsNullOrEmpty(keyPath))
-                            sp = osu.ResolveAnimation(null, OsuDefGradeNames[gi], allowAnim: false).First;
-                        if (sp != null && !sp.IsTransparent && sp.PngBytes != null && sp.PngBytes.Length > 0)
-                        {
-                            pngs[gi] = sp.PngBytes;
-                            foundCount++;
-                        }
-                    }
+                    pngs = ReadJudges(osu);
+                    foundCount = pngs.Count(p => p != null);
                 }
                 if (foundCount == 0)
                 {
@@ -258,15 +262,25 @@ namespace KeySkin
             }
         }
 
+        internal static byte[][] ReadJudges(OsuSkin osu)
+        {
+            var images = new byte[6][];
+            if (!osu.Mania.TryGetValue(4, out var sec)) sec = osu.Mania.Values.FirstOrDefault();
+            for (int i = 0; i < images.Length; i++)
+            {
+                var path = sec?.GetImage(OsuIniGradeKeys[i]);
+                var sp = osu.ResolveAnimation(path, OsuDefGradeNames[i], allowAnim:false).First;
+                if ((sp == null || sp.IsTransparent) && !string.IsNullOrEmpty(path))
+                    sp = osu.ResolveAnimation(null, OsuDefGradeNames[i], allowAnim:false).First;
+                if (sp != null && !sp.IsTransparent && sp.PngBytes?.Length > 0) images[i] = sp.PngBytes;
+            }
+            return images;
+        }
+
         public static byte[][] ResolveJudge6Pngs(OsuSimOptions opts, byte[][] sourceSkinPngs = null)
         {
-            byte[][] chosen = null;
-            if (opts != null && !string.IsNullOrWhiteSpace(opts.JudgeSourcePath))
-            {
-                if (TryExtractJudge6FromOsuSkin(opts.JudgeSourcePath, out var ext, out _, out _, out _))
-                    chosen = ext;
-            }
-            byte[][] presetPngs = LoadPresetJudge6Pngs(opts?.JudgePreset);
+            byte[][] chosen = opts?.JudgeSource;
+            byte[][] presetPngs = null;
             bool explicitPreset = opts != null && !string.IsNullOrEmpty(opts.JudgePreset) &&
                 !opts.JudgePreset.Equals("default", StringComparison.OrdinalIgnoreCase);
 
@@ -274,12 +288,13 @@ namespace KeySkin
             for (int i = 0; i < 6; i++)
             {
                 byte[] b = (chosen != null && i < chosen.Length) ? chosen[i] : null;
-                if ((b == null || b.Length == 0) && explicitPreset)
-                    b = presetPngs[i];
-                if ((b == null || b.Length == 0) && sourceSkinPngs != null && i < sourceSkinPngs.Length)
+                if ((b == null || b.Length == 0) && !explicitPreset && sourceSkinPngs != null && i < sourceSkinPngs.Length)
                     b = sourceSkinPngs[i];
                 if (b == null || b.Length == 0)
+                {
+                    if (presetPngs == null) presetPngs = LoadPresetJudge6Pngs(opts?.JudgePreset);
                     b = presetPngs[i];
+                }
                 result[i] = b;
             }
             return result;
@@ -408,12 +423,14 @@ namespace KeySkin
             }
         }
 
+        static readonly Lazy<byte[]> TickImage = new Lazy<byte[]>(RenderHitBarTickPng);
+        static readonly Lazy<byte[]> AvgImage = new Lazy<byte[]>(RenderHitBarAvgPng);
         public static void AddHitBarFallbackAssets(Dictionary<string, byte[]> assets, OsuSimOptions opts)
         {
             if (assets == null) return;
             assets["kb_hb_strip.png"] = RenderHitBarStripPng(opts);
-            assets["kb_hb_tick.png"]  = RenderHitBarTickPng();
-            assets["kb_hb_avg.png"]   = RenderHitBarAvgPng();
+            assets["kb_hb_tick.png"]  = TickImage.Value;
+            assets["kb_hb_avg.png"]   = AvgImage.Value;
         }
 
         static double Clamp(double v, double lo, double hi) => double.IsNaN(v) ? lo : Math.Max(lo, Math.Min(hi, v));
@@ -606,46 +623,38 @@ namespace KeySkin
             return extraAssets;
         }
 
-        public static string ReadEmbeddedLua()
-        {
-            using (var stream = typeof(Skin).Assembly.GetManifestResourceStream("OsuSim.lua"))
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
-                return reader.ReadToEnd();
-        }
+        public static string ReadEmbeddedLua() => Skin.ReadScript("OsuSim.lua");
 
-        public static string BuildLuaBlock()
-        {
-            return LuaMarkerBegin + "\n" + ReadEmbeddedLua().TrimEnd() + "\n" + LuaMarkerEnd + "\n";
-        }
+        static readonly Lazy<string> SimBlock = new Lazy<string>(() =>
+            LuaMarkerBegin + "\n" + ReadEmbeddedLua().TrimEnd() + "\n" + LuaMarkerEnd + "\n");
+        public static string BuildLuaBlock() => SimBlock.Value;
 
-        public static bool IsManagedRawModule(byte[] buf, int offset, int length)
+        public static string ManagedName(byte[] buf, int offset, int length)
         {
             try
             {
-                var slice = new byte[length];
-                Buffer.BlockCopy(buf, offset, slice, 0, length);
-                var msg = new VMsg(slice);
+                var msg = new VMsg(buf,offset,length);
                 string name = msg.M(3).S(3);
-                return !string.IsNullOrEmpty(name) && ManagedModuleNames.Contains(name);
+                return ManagedModuleNames.Contains(name) ? name : null;
             }
-            catch { return false; }
+            catch (InvalidDataException) { return null; }
+            catch (System.Text.DecoderFallbackException) { return null; }
         }
 
-        public static bool TryReadFromVAsm(byte[] asmBytes, OsuSimOptions target, out double varLnCut)
+        public static bool TryReadFromVAsm(VMsg root, OsuSimOptions target, out double varLnCut)
         {
             varLnCut = -1;
-            if (asmBytes == null || asmBytes.Length == 0 || target == null) return false;
+            if (root == null || target == null) return false;
             bool foundAny = false;
             bool enabled = true;
             bool hasModeVar = false;
             bool hasHitBarVar = false;
             try
             {
-                var root = new VMsg(asmBytes);
                 foreach (var mod in root.All(3))
                 {
                     string name = mod.M(3).S(3);
-                    if (string.IsNullOrEmpty(name)) continue;
+                    if (!ManagedModuleNames.Contains(name)) continue;
                     var lay = mod.M(6);
                     var txt = mod.M(8);
                     var sv  = mod.M(12);

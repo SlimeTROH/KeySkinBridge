@@ -91,11 +91,11 @@ namespace KeySkin
             return true;
         }
 
-        ReverseSkin(Archive source,string entry,double aspect,double compensation,bool for4xRuntime=true,double? lnCutPx=null)
+        ReverseSkin(Archive source,string entry,double aspect,double compensation,bool for4xRuntime=true,double? lnCutPx=null,VMsg parsed=null)
         {
             this.for4xRuntime=for4xRuntime;
             archive=source;root=Archive.Dir(entry);Width=Height*aspect;Compensation=compensation;
-            var skin=new VMsg(archive.Read(entry,16<<20));
+            var skin=parsed??new VMsg(archive.Read(entry,16<<20));
             Meta=skin.M(1);
             if(Meta.I(5)!=0 || Meta.Has(8) || Meta.Has(9))
                 throw new InvalidDataException("仅支持 Key 模式，当前 V 皮肤的模式编号为 "+Meta.I(5)+"。");

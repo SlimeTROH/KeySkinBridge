@@ -1,13 +1,22 @@
 -- Mock only the Unity calls used by the generated script. The immutable
 -- carrier and mutable child rectangles match the KeySkin prefab anchors.
 local function vec(x,y,z) return {x=x,y=y,z=z or 0} end
+local function copyVec(v) return vec(v.x,v.y,v.z) end
 local function part()
- local renderer={size=vec(3,1),drawMode=1,sprite={rect={width=48,height=48},pixelsPerUnit=100}}
+ -- Unity value types are copied in both directions. In a Lua table mock,
+ -- retaining the shared scratch vector would alias head, body and tail.
+ local srSize=vec(3,1)
+ local renderer=setmetatable({drawMode=1,sprite={rect={width=48,height=48},pixelsPerUnit=100}},{
+  __index=function(_,k) if k=='size' then return copyVec(srSize) end end,
+  __newindex=function(t,k,v) if k=='size' then srSize=copyVec(v) else rawset(t,k,v) end end})
  local r={width=300,height=100}; local state={rect=r,sizeDelta=vec(0,0),localScale=vec(100,100,1),gameObject={activeInHierarchy=true},
      renderer=renderer,GetComponent=function(_,t) if t==CS.UnityEngine.SpriteRenderer then return renderer end end}
- return setmetatable({},{__index=state,__newindex=function(_,k,v)
+ return setmetatable({},{__index=function(_,k)
+  if k=='sizeDelta' or k=='localScale' then return copyVec(state[k]) end
+  return state[k]
+ end,__newindex=function(_,k,v)
   if k=='sizeDelta' then r.width=r.width+v.x-state[k].x; r.height=r.height+v.y-state[k].y end
-  state[k]=v
+  state[k]=copyVec(v)
  end})
 end
 local screen={width=1280,height=720}
@@ -31,7 +40,7 @@ local travel=905
 local widget={GetNoteDistanceFromDeltaY=function(_,dy,scaled) assert(dy==632.5 and scaled);return travel end}
 local function combine(a,b) if not a then return b end;return function(c) a(c);b(c) end end
 CS={System={Delegate={Combine=combine,Remove=function() end},Reflection={BindingFlags={__CastFrom=function()return 52 end}}},
- UnityEngine={SpriteDrawMode={Simple=0,Tiled=2,Sliced=1},Vector3=vec,Vector2=vec,Screen=screen,Camera={CameraCallback=function(fn) return fn end},SpriteRenderer={},
+ UnityEngine={Bounds=function(a,b) return {center=a,size=b} end,SpriteDrawMode={Simple=0,Tiled=2,Sliced=1},Vector3=vec,Vector2=vec,Screen=screen,Camera={CameraCallback=function(fn) return fn end},SpriteRenderer={},
  Object={FindObjectOfType=function() return widget end,op_Equality=function(a,b) return a==b end},
  Quaternion={Euler=function(x,y,z) return vec(x,y,z) end},
  GameObject={Find=function(n) return n=='RootPlay/Camera' and {GetComponent=function() return camera end} or {transform=root} end}},
@@ -54,8 +63,10 @@ function verifyPaths()
     local function close(a,b) assert(math.abs(a-b)<.001,a..' != '..b) end
     for i,h in ipairs({head,tail}) do
      local raw=t+.2*(i-1);local s=math.min(1,raw);local y=ey[lane]+(.8-ey[lane])*s; local x=ex[lane]+(.5-ex[lane])*s
-     close(.5+(note.localPosition.x+h.anchoredPosition.x)/w,x)
-     close(.125+(raw*travel+h.anchoredPosition.y)/720,y)
+     if t<=1 then
+      close(.5+(note.localPosition.x+h.anchoredPosition.x)/w,x)
+      close(.125+(raw*travel+h.anchoredPosition.y)/720,y)
+     end
      close(h.rect.width,t<=1 and w/1280*(64-49*s) or 0)
      close(h.rect.height,t<=1 and 64-49*s or 0)
      close(h.renderer.size.x*h.localScale.x,h.rect.width)
@@ -108,7 +119,7 @@ function verifyPool()
  view.szu.gea.displayY=632.5*.5
  view.szw={GetType=view.GetType}
  frame()
- assert(scans==original+1 and note.localScale.x==1,'reused tap was not restored')
+ assert(scans==original and note.localScale.x==1,'reused tap was rescanned or not restored')
  local x=note.localPosition.x+head.anchoredPosition.x
  assert(math.abs(x-screen.width*.075)<.001,'reused lane 3')
  screen.width=960
@@ -119,6 +130,27 @@ function verifyPool()
  view.szw={GetType=view.GetType}
  view.szu.gea.displayY=632.5*4
  frame();assert(note.localScale.x==0)
+ -- Replacing the entire active list with a different list of the same
+ -- version and count must also invalidate the transform cache.
+ layer.tai={_version=3,GetType=view.GetType}
+ note.localPosition.y=travel*.4
+ view.szw={GetType=view.GetType}
+ view.szu.gea.displayY=632.5*.4
+ frame();assert(note.localScale.x==1,'replaced list was ignored')
+ -- The pool can grow between onAfterUpdate and onPreCull. No frame may
+ -- leave the newly allocated future note visible or the previous slot stale.
+ local other={localScale=vec(1,1,1),gameObject={activeInHierarchy=true},anchorMin=vec(0,0),
+   Equals=note.Equals,Find=note.Find,GetComponent=note.GetComponent,localPosition=vec(0,travel*4)}
+ local otherView={GetType=view.GetType,szw={GetType=view.GetType},szu={gea={displayY=632.5*4},sya=1}}
+ function other:GetComponent() return otherView end
+ function root:GetChild(i) scans=scans+1;return (root.childCount==1 or i==1) and other or note end
+ root.childCount=2
+ CS.UnityEngine.Camera.onPreCull(camera)
+ assert(other.localScale.x==0,'growth between update and cull')
+ root.childCount=1
+ frame()
+ assert(other.localScale.x==0 and note.localScale.x==1,'shrink shifted index zero')
+ note=other
  OnRetry();assert(note.localScale.x==1)
  frame();assert(note.localScale.x==0)
  OnFinish();assert(note.localScale.x==1 and not callbacks.callback)

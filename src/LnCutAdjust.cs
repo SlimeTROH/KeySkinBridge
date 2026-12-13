@@ -44,12 +44,7 @@ namespace KeySkin
             if (Regex.IsMatch(s, @"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", RegexOptions.IgnoreCase)) s = "_" + s;
             return s;
         }
-        static string ReadEmbeddedLua(string name)
-        {
-            using (var stream = typeof(Skin).Assembly.GetManifestResourceStream(name))
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
-                return reader.ReadToEnd();
-        }
+        static string ReadEmbeddedLua(string name) => Skin.ReadScript(name);
         static string ResolveSourcePath(string input)
         {
             string full = Path.GetFullPath(input);
@@ -582,11 +577,12 @@ namespace KeySkin
                 bool hasSim = existingLua.Contains(OsuSim.LuaMarkerBegin);
                 if (hasSim && !existingLua.Contains(OsuSim.LuaMarkerEnd))
                     throw new InvalidDataException("原脚本的 OsuSim 区块不完整，已停止以保护原内容。");
-                if (hasSim && OsuSim.TryReadFromVAsm(asmBytes, new OsuSimOptions(), out double savedCut) && savedCut >= 0)
+                var priorSim = new OsuSimOptions();
+                if (hasSim && OsuSim.TryReadFromVAsm(skin, priorSim, out double savedCut) && savedCut >= 0)
                     detectedCut = savedCut;
                 double targetCut = requestedCut ?? detectedCut;
-                bool simFull = (osuSim != null && osuSim.Enabled) || (hasSim && !osuSimOn);
-                bool barOnly = !simFull && (osuSim != null && osuSim.ShowHitBar);
+                bool simFull = osuSimOn ? osuSim.Enabled : hasSim && priorSim.Enabled;
+                bool barOnly = !simFull && (osuSimOn ? osuSim.ShowHitBar : hasSim && priorSim.ShowHitBar);
                 string newTitle = ApplyLnSuffix(oldTitle, targetCut, simFull, barOnly);
                 bool isLegacyBridgeWithoutLnCut = existingLua.Contains("local legacyBodies =") && !cutMatch.Success;
                 if (isLegacyBridgeWithoutLnCut)
@@ -720,7 +716,7 @@ namespace KeySkin
                     else if (detectedCut > 0.5)
                         log("     · 检测到原皮肤已设投机取巧（" + Num(detectedCut) + " px），已按绝对值更新为 " + Num(targetCut) + " px（未叠加）。");
                     else if (targetCut > 0.5)
-                        log("     · 已注入轻量非侵入式面尾缩短模块（精确缩短 " + Num(targetCut) + " px，保留原面尾形状且不影响判定与帧数）。");
+                        log("     · 已设置面尾缩短 " + Num(targetCut) + " px，仅改变长条显示。");
                     else
                         log("     · 面尾缩短已设为 0 px（无缩短）。");
                     if (osuSimOn)
@@ -779,21 +775,19 @@ namespace KeySkin
                     }
                     else if (f.Id == 3 && f.Wire == 2)
                     {
-                        if (stripManaged && OsuSim.IsManagedRawModule(asmBytes, f.PayloadOffset, f.PayloadLength))
-                            continue;
+                        var name = (stripManaged || keepSimCut.HasValue)
+                            ? OsuSim.ManagedName(asmBytes, f.PayloadOffset, f.PayloadLength) : null;
+                        if (stripManaged && name != null) continue;
                         existingModules++;
                         // An LN-only pass must keep the original HUD and its custom assets.
                         // Change just the string value in ScriptVar, preserving IDs, layout and unknown fields.
-                        if (keepSimCut.HasValue && OsuSim.IsManagedRawModule(asmBytes, f.PayloadOffset, f.PayloadLength))
+                        if (keepSimCut.HasValue && name == OsuSim.VarLnCut)
                         {
                             var bytes = new byte[f.PayloadLength];
                             Buffer.BlockCopy(asmBytes, f.PayloadOffset, bytes, 0, bytes.Length);
-                            if (new VMsg(bytes).M(3).S(3) == OsuSim.VarLnCut)
-                            {
-                                var val = Utf8.GetBytes(keepSimCut.Value.ToString("0.##", CultureInfo.InvariantCulture));
-                                WriteBlob(ms, 3, ReplaceBlob(bytes, 12, v => ReplaceBlob(v, 2, _ => val)));
-                                continue;
-                            }
+                            var val = Utf8.GetBytes(keepSimCut.Value.ToString("0.##", CultureInfo.InvariantCulture));
+                            WriteBlob(ms, 3, ReplaceBlob(bytes, 12, v => ReplaceBlob(v, 2, _ => val)));
+                            continue;
                         }
                         ms.Write(asmBytes, f.RawStart, f.RawLength);
                     }

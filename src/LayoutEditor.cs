@@ -23,8 +23,7 @@ namespace KeySkin
         PreviewData data;
         bool sync, loading;
         int active;
-        byte[][] sourceOsuJudge6;
-        string lastJudgeKey, customJudgeLabel;
+        string lastJudgeKey;
         BitmapSource judgePreviewTop;
         public OsuSimOptions Options { get; private set; }
         public bool UseCut => On("Cut");
@@ -89,8 +88,6 @@ namespace KeySkin
             Select("ScoreMode").SelectedIndex = 0;
             Select("ScoreMode").SelectionChanged += (s,e) => { if (!sync) Update(); };
             bool isOsuJob = job?.Format == SkinFormat.OsuMania;
-            if (isOsuJob && !string.IsNullOrEmpty(job.Path))
-                OsuSim.TryExtractJudge6FromOsuSkin(job.Path, out sourceOsuJudge6, out _, out _, out _);
             Select("JudgePreset").ItemsSource = OsuSim.JudgePresets.Select((p, idx) =>
                 idx == 0 && isOsuJob ? "源 osu! 皮肤自带（默认）" : p.Name).ToArray();
             Select("JudgePreset").SelectedIndex = 0;
@@ -99,16 +96,14 @@ namespace KeySkin
                 if (sync) return;
                 int pi = Select("JudgePreset").SelectedIndex;
                 Options.JudgePreset = (pi >= 0 && pi < OsuSim.JudgePresets.Length) ? OsuSim.JudgePresets[pi].Id : "default";
-                Options.JudgeSourcePath = "";
-                customJudgeLabel = null;
+                Options.ClearJudge();
                 Update();
             };
             Click("ImportJudgeOsk", () => PickCustomJudgeSource(false));
             Click("ImportJudgeDir", () => PickCustomJudgeSource(true));
             Click("ClearJudgeSource", () =>
             {
-                Options.JudgeSourcePath = "";
-                customJudgeLabel = null;
+                Options.ClearJudge();
                 Update();
             });
             foreach(int n in new[]{0,40,60,80,110})
@@ -170,10 +165,16 @@ namespace KeySkin
             stage.Drag = (x,y) =>
             {
                 var old = Read(Options,active);
-                Set(active,new[]{x,y,old[2]});
-                SyncPosition();
-                Update();
+                if (x == old[0] && y == old[1]) return;
+                old[0]=x; old[1]=y;
+                Set(active,old);
+                sync=true;
+                Box("X").Text=Num(x);
+                Box("Y").Text=Num(y);
+                sync=false;
+                stage.InvalidateVisual();
             };
+            stage.EndEdit = Update;
             SyncControls();
         }
 
@@ -185,7 +186,7 @@ namespace KeySkin
             int next = data.Modes[Select("Keys").SelectedIndex];
             Update();
             string error = null;
-            try { data = await Task.Run(() => PreviewData.Load(job,aspect,stock,next)); }
+            try { data = await Task.Run(() => PreviewData.Load(job,aspect,stock,next)); lastJudgeKey=null; }
             catch (Exception ex) { error = ex.GetBaseException().Message; }
             finally
             {
@@ -283,13 +284,6 @@ namespace KeySkin
             Toggle("Judge6").IsChecked = Options.ShowJudge6;
             int jpIdx = Array.FindIndex(OsuSim.JudgePresets, p => p.Id.Equals(OsuSim.NormalizeJudgePreset(Options.JudgePreset), StringComparison.OrdinalIgnoreCase));
             Select("JudgePreset").SelectedIndex = jpIdx >= 0 ? jpIdx : 0;
-            if (!string.IsNullOrWhiteSpace(Options.JudgeSourcePath) && string.IsNullOrEmpty(customJudgeLabel))
-            {
-                if (OsuSim.TryExtractJudge6FromOsuSkin(Options.JudgeSourcePath, out _, out string sname, out int fcnt, out _))
-                    customJudgeLabel = sname + "（" + fcnt + "/6 档）";
-                else
-                    customJudgeLabel = Path.GetFileName(Options.JudgeSourcePath.TrimEnd('\\', '/'));
-            }
             Toggle("Combo").IsChecked = Options.ReplaceNativeCombo;
             Toggle("Card").IsChecked = Options.ShowResultCard;
             Box("Od").Text = Num(Options.Od);
@@ -297,8 +291,9 @@ namespace KeySkin
             Choose(!Options.Enabled && Options.ShowHitBar ? 4 : 0);
         }
 
-        void PickCustomJudgeSource(bool folder)
+        async void PickCustomJudgeSource(bool folder)
         {
+            if (loading) return;
             var owner = Window.GetWindow(Root);
             string picked = null;
             if (folder)
@@ -315,19 +310,33 @@ namespace KeySkin
                 if (dlg.ShowDialog(owner) == true) picked = dlg.FileName;
             }
             if (string.IsNullOrWhiteSpace(picked)) return;
-            if (!OsuSim.TryExtractJudge6FromOsuSkin(picked, out _, out string sname, out int cnt, out string err))
+            var draft = Options.Clone();
+            string err = null;
+            loading = true;
+            Get<StackPanel>("Controls").IsEnabled = false;
+            Select("Keys").IsEnabled = false;
+            Btn("Load").IsEnabled = false;
+            Btn("Apply").IsEnabled = false;
+            Notice("正在读取判定图…","Lilac");
+            bool loaded = false;
+            try { loaded = await Task.Run(() => draft.ImportJudge(picked,out err)); }
+            catch (Exception ex) { err=ex.GetBaseException().Message; }
+            finally
             {
-                Notice(err, "Error");
-                return;
+                loading=false;
+                Get<StackPanel>("Controls").IsEnabled = true;
+                Select("Keys").IsEnabled = data.Modes.Length > 1;
+                Btn("Load").IsEnabled = true;
             }
-            Options.JudgeSourcePath = Path.GetFullPath(picked);
-            customJudgeLabel = sname + "（" + cnt + "/6 档）";
+            if (!loaded) { Update(); Notice(err,"Error"); return; }
+            Options = draft;
+            lastJudgeKey = null;
             sync = true;
             Toggle("Judge6").IsChecked = true;
             sync = false;
             Options.ShowJudge6 = true;
             Update();
-            Notice("已导入 osu! 判定图：" + customJudgeLabel, "Mint");
+            Notice("已导入 osu! 判定图  " + Options.JudgeSourceLabel, "Mint");
         }
 
         static BitmapSource DecodePng(byte[] bytes)
@@ -340,6 +349,15 @@ namespace KeySkin
                     var bmp = new BitmapImage();
                     bmp.BeginInit();
                     bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    if (bytes.Length >= 24)
+                    {
+                        OsuSim.ReadPngSize(bytes,out int w,out int h);
+                        if (w > 512 || h > 512)
+                        {
+                            if (w >= h) bmp.DecodePixelWidth = 512;
+                            else bmp.DecodePixelHeight = 512;
+                        }
+                    }
                     bmp.StreamSource = ms;
                     bmp.EndInit();
                     bmp.Freeze();
@@ -357,14 +375,14 @@ namespace KeySkin
             Show("JudgeSourceRow", hasCustom);
             if (hasCustom)
             {
-                string label = string.IsNullOrEmpty(customJudgeLabel) ? Path.GetFileName(Options.JudgeSourcePath.TrimEnd('\\', '/')) : customJudgeLabel;
+                string label = Options.JudgeSourceLabel;
                 Text("JudgeSourceText").Text = "已导入：" + label;
                 Text("JudgeSourceText").ToolTip = Options.JudgeSourcePath;
             }
-            string key = OsuSim.NormalizeJudgePreset(Options.JudgePreset) + "|" + (Options.JudgeSourcePath ?? "") + "|" + (sourceOsuJudge6 != null ? "src" : "nosrc");
+            string key = OsuSim.NormalizeJudgePreset(Options.JudgePreset) + "|" + Options.JudgeSourcePath;
             if (key == lastJudgeKey) return;
             lastJudgeKey = key;
-            var pngs = OsuSim.ResolveJudge6Pngs(Options, sourceOsuJudge6);
+            var pngs = OsuSim.ResolveJudge6Pngs(Options, data.JudgeImages);
             var grid = Get<UniformGrid>("JudgePreviewGrid");
             grid.Children.Clear();
             judgePreviewTop = null;

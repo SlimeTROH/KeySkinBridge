@@ -206,12 +206,12 @@ namespace KeySkin
             double refW720 = columns.Reference;
             int bodyStyle = m.EffectiveNoteBodyStyle(osu.Version);
             string sym = m.FallbackSymbol(i);
-            var tapAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i), "mania-note" + sym, allowAnim: true);
-            var headAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "H"), "mania-note" + sym + "H", allowAnim: true);
-            var bodyAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "L"), "mania-note" + sym + "L", allowAnim: true, allowUltraTall: true);
-            var tailAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "T"), "mania-note" + sym + "T", allowAnim: true);
+            var tapAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i), "mania-note" + sym, firstOnly: true);
+            var headAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "H"), "mania-note" + sym + "H", firstOnly: true);
+            var bodyAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "L"), "mania-note" + sym + "L", allowUltraTall: true, firstOnly: true);
+            var tailAnim = osu.ResolveAnimation(m.GetImage("NoteImage" + i + "T"), "mania-note" + sym + "T", firstOnly: true);
 
-            if (!anyAnimatedNoteWarned && (tapAnim.Frames.Count > 1 || headAnim.Frames.Count > 1 || bodyAnim.Frames.Count > 1 || tailAnim.Frames.Count > 1))
+            if (!anyAnimatedNoteWarned && (tapAnim.HasMoreFrames || headAnim.HasMoreFrames || bodyAnim.HasMoreFrames || tailAnim.HasMoreFrames))
             {
                 osu.Warn("部分音符/面条为多帧动画，Malody 4.x 与 V 音符槽不支持逐帧动画，已取首帧。");
                 anyAnimatedNoteWarned = true;

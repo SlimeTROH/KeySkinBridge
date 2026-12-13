@@ -25,7 +25,8 @@ function note:Find(name) return ({Head=head,Tail=tail,Body=body})[name] end
 local root={childCount=1,GetChild=function()return note end}
 local camera={Equals=equals}
 local go,mesh,render,filter
-local unit={SpriteRenderer='sr',MeshRenderer='mr',MeshFilter='mf',Vector2=v,Vector3=v,
+local copies={}
+local unit={SpriteRenderer='sr',MeshRenderer='mr',MeshFilter='mf',Vector2=v,Vector3=v,Bounds=function(center,size)return {center=center,size=size}end,
     SpriteDrawMode={Simple=0},Color={white={}},Camera={CameraCallback=function(f)return f end}}
 unit.Object={Destroy=function(obj) obj.dead=true end}
 unit.GameObject=setmetatable({Find=function(name)
@@ -33,19 +34,162 @@ unit.GameObject=setmetatable({Find=function(name)
 end},{__call=function(_,name)
     go={Equals=equals,transform={SetParent=function(_,p,keep) assert(p==note and not keep) end}}
     function go:AddComponent(t)
-        if t=='mr' then render={Equals=equals,SetPropertyBlock=function(self,p) self.block=p end};return render end
+        if t=='sr' then
+            local copy={Equals=equals,gameObject=self}
+            copies[#copies+1]=copy
+            return copy
+        end
+        if t=='mr' then render={gameObject=self,Equals=equals,SetPropertyBlock=function(self,p) self.block=p end};return render end
         assert(t=='mf');filter={};return filter
     end
     return go
 end})
 unit.Mesh=function()
-    mesh={MarkDynamic=function()end,Clear=function() end,RecalculateBounds=function()end,Equals=equals}
+    mesh={MarkDynamic=function()end,Clear=function(self) self.bounds=nil end,RecalculateBounds=function()error("per-frame bounds")end,Equals=equals}
     return mesh
+end
+
+-- Run in a separate VM with ProjectedCaps and the same mock scene.
+function verifyProjectedCaps()
+    local item={index=0,note=note,data={},t=.8,isHold=true}
+    visibleNotes,visibleCount={item},1
+    sourceAxes={x=0,y=0,z=0,sx=1,sy=1,sz=0,unitY=1,angle=0,rotation={}}
+    local h,t={80,30,100,32},{80,230,100,32}
+    local function point(x,y) return x,y end
+    local owner=v(0,0,0)
+    legacyNoteGeometry=function() return h,t,point,true,30,owner end
+    hs.sortingOrder,ts.sortingOrder=9,7
+    Init()
+    local function pre() unit.Camera.onPreCull(camera) end
+    local function post() unit.Camera.onPostRender(camera) end
+    pre()
+    local a,b=copies[1],copies[2]
+    assert(a.enabled and b.enabled and a.sortingOrder==7 and b.sortingOrder==9)
+    post()
+    assert(hs.enabled and ts.enabled and not a.enabled and not b.enabled)
+    -- A second note joins a chord without replacing the carrier.
+    local alt=setmetatable({}, {__index=sprite})
+    hs.sprite=alt
+    pre()
+    assert(a.sprite==alt,'same-note chord changed sprite')
+    post()
+    item.data={}
+    ts.enabled=false
+    ts.sprite,ts.color,ts.sortingLayerID=alt,{r=1,g=1,b=1,a=.2},13
+    pre()
+    assert(not b.enabled)
+    post()
+    ts.enabled=true
+    pre()
+    assert(b.sprite==alt and b.color.a==.2 and b.sortingLayerID==13,'late tail reused stale sprite/tint/layer')
+    post()
+    -- Switching between mesh and sprite must not resurrect the previous tint.
+    legacyDepthBand={0,222}
+    pre()
+    assert(render.enabled and not b.enabled and mesh.bounds and mesh.vertices[2].y==222)
+    post()
+    legacyDepthBand=nil
+    t[3]=0
+    pre()
+    assert(not ts.enabled and not b.enabled and not render.enabled)
+    post()
+    t[3]=100
+    pre()
+    assert(b.enabled)
+    OnFinish()
+    assert(hs.enabled and ts.enabled and a.gameObject.dead and b.gameObject.dead and mesh.dead)
+    assert(not unit.Camera.onPreCull and not unit.Camera.onPostRender)
 end
 unit.MaterialPropertyBlock=function()
     return {SetTexture=function(self,k,t) self[k]=t end,SetColor=function(self,k,c) self[k]=c end}
 end
-CS={UnityEngine=unit,System={Int32='int',Array={CreateInstance=function(t,n) return {Length=n} end},
+-- Unity arrays copy structs by value, even when all writes use the same temporary.
+local function array(t,n)
+    local storage={}
+    return setmetatable({Length=n},{__index=storage,__newindex=function(_,idx,value)
+        assert(idx>=0 and idx<n)
+        if t==v then storage[idx]=v(value.x,value.y,value.z) else storage[idx]=value end
+    end})
+end
+
+function verifyStripReuse(draw)
+    xlua={load_assembly=function() end}
+    CS.Malody={UI={UISpriteRect='ui'}}
+    unit.Screen={width=1280,height=720}
+    root.rect,root.localScale,root.Equals={width=1679.506},v(1,1,1),equals
+    bs.gameObject=body.gameObject
+    local item={index=0,data={},t=.8,bodyEnabled=true}
+    local h,t={50,40,100,20},{50,500,100,20}
+    local function project(x,y) return x,y end
+    local function paint(band)
+        Update()
+        assert(draw(note,1,h,t,project,true,band,{rect=body,renderer=bs},item))
+        assert(not bs.enabled)
+    end
+    local function post()
+        unit.Camera.onPostRender(camera)
+        assert(bs.enabled and not render.enabled)
+    end
+    Init()
+    paint()
+    assert(render.enabled and mesh.colors[0].a==.4)
+    post()
+    -- Stress the actual scrolling mesh, including growth, shrinkage, phase
+    -- wrap, fractional top/bottom cells and a switch back from projection.
+    local function checkTiles(length,extra)
+        t[2],t[5]=h[2]+length,extra
+        paint()
+        local tile=30*120/128
+        local q=0
+        local anchor=length+extra
+        for i=math.ceil(anchor/tile)-1,0,-1 do
+            local top=anchor-i*tile
+            local bot=top-tile
+            local lo,hi=math.max(0,bot),math.min(top,length)
+            if hi>lo+.0001 then
+                for j=0,3 do
+                    local n=4*q+j
+                    local y=j<2 and lo or hi
+                    same(mesh.vertices[n].y+go.transform.localPosition.y,h[2]+y)
+                    same(mesh.vertices[n].x+go.transform.localPosition.x,h[1]+(j%2==0 and -60 or 60))
+                    same(mesh.uv[n].y,(24.5+63*(y-bot)/tile)/128)
+                    same(mesh.uv[n].x,(16+48*(j%2))/128)
+                end
+                q=q+1
+            end
+        end
+        for i=q*4,mesh.vertices.Length-1,4 do
+            same(mesh.vertices[i].x,mesh.vertices[i+3].x)
+            same(mesh.vertices[i].y,mesh.vertices[i+3].y)
+        end
+        post()
+    end
+    for j=1,240 do checkTiles(5+(j*73.25)%811,(j*13.75)%760) end
+    t[5]=0
+    t[2]=40
+    paint()
+    assert(not render.enabled)
+    post()
+    t[2]=500
+    paint()
+    assert(render.enabled,'visible after a zero-length hold')
+    post()
+    paint({0,460})
+    assert(render.enabled and mesh.vertices[0].z==3)
+    post()
+    item.data={}
+    bs.color={r=.1,g=.2,b=.3,a=.9}
+    bs.sortingOrder=93
+    t[2]=60
+    paint({0,460})
+    assert(mesh.colors[0].a==.9 and render.sortingOrder==93)
+    assert(mesh.vertices[4].x==mesh.vertices[7].x and mesh.vertices[4].y==mesh.vertices[7].y)
+    post()
+    checkTiles(232,55)
+    OnFinish()
+    assert(bs.enabled and mesh.dead and go.dead and not unit.Camera.onPostRender)
+end
+CS={UnityEngine=unit,System={Int32='int',Array={CreateInstance=array},
     Delegate={Combine=function(_,f) return f end,Remove=function(a,b) assert(a==b);return nil end}}}
 typeof=function(t) return assert(t) end
 Game={Log=function(_,s) error(s) end}
@@ -57,6 +201,7 @@ function verifyHoldQuads()
             note.anchorMin.x=mode/4
             unit.Camera.onPreCull(camera)
             assert(filter.sharedMesh==mesh and render.enabled and not bs.enabled and go.layer==11)
+            assert(mesh.bounds and mesh.bounds.size.x>=10000)
             assert(render.sharedMaterial==material and render.block._MainTex==texture and render.sortingOrder==7 and render.sortingLayerID==2)
             local count=mesh.vertices.Length
             local len=math.sqrt(40*40+230*230)
@@ -117,9 +262,11 @@ function verifyHoldQuads()
         assert(o==owner);return x-o.x,y-o.y,1/q
     end
     for _,clip in ipairs({false,true,false}) do
+        bs.sortingOrder=clip and 200 or 27
         legacyDepthBand=clip and {0,120} or nil
         unit.Camera.onPreCull(camera)
         assert(mesh.vertices.Length==4 and mesh.triangles.Length==6)
+        assert(render.sortingOrder==bs.sortingOrder,'pool reuse with the same art must update order')
         same(mesh.vertices[0].z,1)
         same(mesh.vertices[2].z,clip and 4/3 or 2)
         same(mesh.vertices[2].y,clip and 112 or 212)

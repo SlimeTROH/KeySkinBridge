@@ -30,6 +30,19 @@ namespace KeySkin
         bool internalChange, manualPath, stopRequested, closeRequested, finished;
         string validation;
         Route[] routes;
+        int logLength;
+        readonly Dictionary<ConvertTarget,Route[]> routeCache = new Dictionary<ConvertTarget,Route[]>();
+
+        Route Resolve(SkinFormat format)
+        {
+            var targetId = Target;
+            if (!routeCache.TryGetValue(targetId,out var choices))
+            {
+                choices = Enum.GetValues(typeof(SkinFormat)).Cast<SkinFormat>().Select(f => new Route(f,targetId)).ToArray();
+                routeCache.Add(targetId,choices);
+            }
+            return choices[(int)format];
+        }
         bool Busy => mode != Mode.Idle;
         public bool IsConverting => mode == Mode.Writing;
         Job FocusJob => list.SelectedItem as Job ?? jobs.FirstOrDefault();
@@ -263,8 +276,14 @@ namespace KeySkin
         void Append(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
-            if (log.Text.Length > 450000) log.Text = "… 较早的记录已折叠 …\n" + log.Text.Substring(log.Text.Length - 260000);
+            if (logLength > 450000)
+            {
+                string prior = log.Text;
+                log.Text = "… 较早的记录已折叠 …\n" + prior.Substring(Math.Max(0,prior.Length-260000));
+                logLength = log.Text.Length;
+            }
             log.AppendText(text + Environment.NewLine);
+            logLength += text.Length + Environment.NewLine.Length;
             if (Visible("Log")) log.ScrollToEnd();
         }
 
@@ -311,7 +330,7 @@ namespace KeySkin
                 internalChange = true;
                 foreach(var job in added)
                 {
-                    job.Route = new Route(job.Format,Target);
+                    job.Route = Resolve(job.Format);
                     jobs.Add(job);
                 }
                 if (added.Count > 0) list.SelectedItem = added[0];
@@ -337,7 +356,8 @@ namespace KeySkin
             if (Busy) return;
             int at = Math.Max(0,list.SelectedIndex);
             internalChange = true;
-            foreach (var job in items) jobs.Remove(job);
+            if (items is Job[] all && all.Length == jobs.Count) jobs.Clear();
+            else foreach (var job in items) jobs.Remove(job);
             if (list.SelectedIndex == -1 && jobs.Count != 0) list.SelectedIndex = Math.Min(at,jobs.Count-1);
             internalChange = false;
             if (jobs.Count == 0) finished = false;
@@ -413,15 +433,30 @@ namespace KeySkin
         {
             if (Busy || internalChange) return;
             int count = jobs.Count;
+            bool cut = On("Cut"), hud = On("Sim") || On("HitBar");
+            int available = 0, pending = 0;
+            bool anyWritten = false, retry = false;
+            var activeRoutes = new HashSet<Route>();
             foreach(var job in jobs)
             {
-                job.Route = new Route(job.Format,Target);
-                job.Block = job.Route.Blocked(On("Cut"), On("Sim") || On("HitBar"));
-                if (job.Block == null && job.Keys.Length != 0 && job.OutputKeys.Length == 0)
-                    job.Block = "跨版本仅支持 3K 到 10K";
-                job.Notify();
+                var previous = job.Route;
+                job.Route = Resolve(job.Format);
+                string reason = job.Route.Blocked(cut,hud);
+                if (reason == null && job.Keys.Length != 0 && job.OutputKeys.Length == 0)
+                    reason = "跨版本仅支持 3K 到 10K";
+                if (job.Block != reason || previous != job.Route)
+                {
+                    job.Block = reason;
+                    job.Notify();
+                }
+                if (job.Route.Error == null) activeRoutes.Add(job.Route);
+                if (reason != null) continue;
+                available++;
+                if (job.Written.Count > 0) anyWritten = true;
+                if (job.Failure != null) retry = true;
+                else if (job.Written.Count == 0) pending++;
             }
-            routes = jobs.Select(j => j.Route).Where(r => r.Error == null).ToArray();
+            routes = activeRoutes.ToArray();
             if (routes.Length == 0) routes = Route.Available(Target).ToArray();
             if (path) DefaultPath();
             Show("Placeholder",output.Text.Length == 0);
@@ -467,14 +502,13 @@ namespace KeySkin
                 hasCut ? "关闭时沿用皮肤原有设置" : "预览可查看源皮肤的音符与长条";
             Selection();
             bool valid = Validate(out var options,out validation);
-            int available = jobs.Count(j => j.Block == null);
-            int pending = Pending(false).Length;
+            if (pending == 0) pending = available;
             Btn("Run").IsEnabled = available != 0 && valid;
             Btn("Run").Content = available == 0 ? "开始转换" : pending < available
-                ? "转换剩余 " + pending + " 项" : jobs.Any(j => j.Block == null && j.Written.Count != 0)
+                ? "转换剩余 " + pending + " 项" : anyWritten
                 ? "重新转换 " + available + " 项" : "转换 " + available + " 项";
             Btn("Run").ToolTip = validation ?? (count == 0 ? "请先添加皮肤" : available == 0 ? jobs[0].Block : "开始转换    Ctrl + Enter");
-            Show("Retry",jobs.Any(j => j.Failure != null && j.Block == null));
+            Show("Retry",retry);
             Btn("Retry").IsEnabled = valid;
             Btn("OpenOutput").IsEnabled = Directory.Exists(options.Output);
             Btn("AutoFolder").Foreground = Color(manualPath ? "Dim" : "Mint");
@@ -494,7 +528,7 @@ namespace KeySkin
             Btn("Run").Content = IsConverting ? "停止转换" : "开始转换";
             Btn("Run").Tag = Application.Current.FindResource(IsConverting ? "Stop" : "Arrow");
             if (IsConverting) Btn("Run").ToolTip = "完成当前皮肤后停止，不中断写入";
-            foreach(var job in jobs) { job.CanRemove = !Busy; job.Notify(); }
+            foreach(var job in jobs) job.CanRemove = !Busy;
             Show("Progress",IsConverting);
         }
 

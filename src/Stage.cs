@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -15,6 +14,14 @@ namespace KeySkin
     {
         readonly double aspect;
         readonly Dictionary<string,Brush> palette = new Dictionary<string,Brush>();
+        // Layout stays valid while a HUD label only changes its position.
+        // Bound the cache per editor so continuous size edits cannot grow it.
+        readonly Dictionary<(string Text,string Color,double Font,double Dpi),FormattedText> captions =
+            new Dictionary<(string,string,double,double),FormattedText>();
+        static readonly string[] labels = { "OSU 00967320","OSU 98.52%","MA 4.26" };
+        static readonly string[] colors = { "#FFD966","#7CE8FF","#B5F2C9" };
+        static readonly string[] counts = { "247","58","6","3","1","0" };
+        double captionDpi;
         readonly Rect[] hit = new Rect[5];
         readonly Typeface type = new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI"),FontStyles.Normal,FontWeights.DemiBold,FontStretches.Normal);
         Rect area;
@@ -29,6 +36,7 @@ namespace KeySkin
         double[] initial;
         internal Func<int,bool> BeginEdit;
         internal Action<double,double> Drag;
+        internal Action EndEdit;
 
         public Stage(double ratio)
         {
@@ -203,8 +211,14 @@ namespace KeySkin
 
         Rect Caption(DrawingContext dc,string value,string hex,double x,double y,double size,bool center = false)
         {
-            var text = new FormattedText(value,CultureInfo.InvariantCulture,FlowDirection.LeftToRight,type,
-                Math.Max(.5,area.Height*size/100),Ink(hex),VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            double font = Math.Max(.5,area.Height*size/100);
+            var key = (value,hex,font,captionDpi);
+            if (!captions.TryGetValue(key,out var text))
+            {
+                if (captions.Count >= 32) captions.Clear();
+                text = new FormattedText(value,CultureInfo.InvariantCulture,FlowDirection.LeftToRight,type,font,Ink(hex),captionDpi);
+                captions[key] = text;
+            }
             var pos = ScreenPoint(x/100,y/100);
             var top = new Point(pos.X-text.Width*(center ? .5 : 1),pos.Y-text.Height/2);
             dc.DrawText(text,top);
@@ -213,6 +227,7 @@ namespace KeySkin
 
         void Hud(DrawingContext dc)
         {
+            captionDpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
             if (options.Enabled)
             {
                 if (options.ReplaceNativeCombo) Caption(dc,"128","#F4F6FF",50,58,5.2,true);
@@ -232,15 +247,14 @@ namespace KeySkin
                     double x = v[0], y = v[1], size = v[2];
                     if (i < 3)
                     {
-                        var label = new[]{"OSU 00967320","OSU 98.52%","MA 4.26"}[i];
-                        hit[i] = Caption(dc,label,new[]{"#FFD966","#7CE8FF","#B5F2C9"}[i],x,y,size);
+                        hit[i] = Caption(dc,labels[i],colors[i],x,y,size);
                     }
                     else
                     {
                         hit[i] = Caption(dc,"OD" + options.Od.ToString("0.0",CultureInfo.InvariantCulture) + " " + options.ModeBadge,
                             "#B8D0D8",x,y,Math.Max(1.4,size*.88));
                         for(int j=0;j<6;j++)
-                            hit[i].Union(Caption(dc,OsuSim.JudgeCntLabels[j]+"   "+new[]{247,58,6,3,1,0}[j],OsuSim.JudgeCntColors[j],
+                            hit[i].Union(Caption(dc,OsuSim.JudgeCntLabels[j]+"   "+counts[j],OsuSim.JudgeCntColors[j],
                                 x,Clamp(y-Math.Max(2.2,size*1.38)*(j+1),1,99),size));
                     }
                     hit[i].Inflate(5,3);
@@ -324,7 +338,8 @@ namespace KeySkin
         {
             if (active < 0 || !area.Contains(p)) return -1;
             if (hit[active].Contains(p)) return active;
-            return Array.FindIndex(hit,r => r.Contains(p));
+            for (int i=0;i<hit.Length;i++) if (hit[i].Contains(p)) return i;
+            return -1;
         }
 
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -350,6 +365,6 @@ namespace KeySkin
         {
             if (IsMouseCaptured) ReleaseMouseCapture();
         }
-        protected override void OnLostMouseCapture(MouseEventArgs e) { moving=-1; InvalidateVisual(); }
+        protected override void OnLostMouseCapture(MouseEventArgs e) { moving=-1; EndEdit?.Invoke(); InvalidateVisual(); }
     }
 }

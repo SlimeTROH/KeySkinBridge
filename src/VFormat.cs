@@ -54,7 +54,10 @@ namespace KeySkin
         {
             if(child.images!=null)
                 foreach(string image in child.images) UseImage(image);
-            return Data(field,child.ToArray());
+            Var(((uint)field<<3)|2u);
+            Var((ulong)child.bytes.Length);
+            child.bytes.WriteTo(bytes);
+            return this;
         }
         public byte[] ToArray() => bytes.ToArray();
     }
@@ -177,7 +180,10 @@ namespace KeySkin
             return Motion.LuaText(picture.File);
         }
         public bool UsesScriptImage(string file) => scriptImages.Contains(file);
-        static string ReadScript(string name)
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> Scripts =
+            new System.Collections.Concurrent.ConcurrentDictionary<string,string>(StringComparer.Ordinal);
+        internal static string ReadScript(string name) => Scripts.GetOrAdd(name, LoadScript);
+        static string LoadScript(string name)
         {
             using(var stream=typeof(Skin).Assembly.GetManifestResourceStream(name))
             using(var reader=new StreamReader(stream,Encoding.UTF8))
@@ -210,7 +216,7 @@ namespace KeySkin
             if(BarBand.Count>0) scripts.Add(ReadScript("BarOrder.lua").Replace("BAR_MODULES",string.Join(",",BarBand)).Replace("BAND_ORDER",BarBandOrder.ToString()));
             if(ChordImages.Count>0) scripts.Add(ReadScript("ChordImages.lua").Replace("CHORD_IMAGES",string.Join(",",ChordImages)).Replace("KEYCOUNT",Keys.ToString()));
             // Classic skins also need the pool snapshot, with no MUI hit overrides.
-            if(NoteBehavior.Count>0 || CustomLanePaths!=null || NativeNotes && TiledLanes.Count>0)
+            if(NoteBehavior.Count>0 || CustomLanePaths!=null || NativeNotes && (TiledLanes.Count>0 || NativeStretch.Count>0))
                 scripts.Add(ReadScript("NoteBehavior.lua").Replace("NOTE_BEHAVIOR",string.Join(",",NoteBehavior)).Replace("KEYCOUNT",Keys.ToString()));
             if(TimingIndicators.Count>0) scripts.Add(ReadScript("HitTiming.lua").Replace("TIMING_INDICATORS",string.Join(",",TimingIndicators)));
             if(HitEffects.Count>0) scripts.Add(ReadScript("HitEffects.lua").Replace("HIT_EFFECTS",string.Join(",",HitEffects)));

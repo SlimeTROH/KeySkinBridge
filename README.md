@@ -1,6 +1,8 @@
 # KeySkinBridge (Malody & osu!mania 皮肤双向转换器)
 
-> **Version**: `2.1.2`
+**[下载最新版 Windows 单文件 EXE](https://github.com/SlimeTROH/KeySkinBridge/releases/latest/download/MalodyKeyBridge.exe)** · [完整压缩包和更新说明](https://github.com/SlimeTROH/KeySkinBridge/releases/latest)
+
+> **Version**: `2.1.3`<br>
 > **Authors**: **SlimeTROH · Gemini · GPT**  
 > **Osu 模拟脚本提供**: **Anson_98**
 
@@ -50,7 +52,7 @@
 ## 快速使用
 
 ### 图形界面（GUI）
-1. 双击运行编译生成的 `outputs/MalodyKeyBridge-2.1.2-皮肤双向转换器.exe`（基于 .NET Framework 4.7.2+，单文件绿色运行；首次启动自动检测本机运行环境，缺件时原生弹窗提示并一键打开微软官方下载页，命令行可用 `--check-env` 诊断）。
+1. 运行发布包内的 EXE，或本地构建的 `outputs/MalodyKeyBridge.exe`。需要 .NET Framework 4.7.2+，可用 `--check-env` 诊断。
 2. 将 `.msz` / `.msp` / `.osk` / `skin.ini` / `info.asm` 或皮肤文件夹拖入列表。
 3. 选择目标格式，按需双击皮肤调整布局和计分选项，点击底部转换按钮。
 4. F1 查看离线说明。4.x 原版素材库可在高级设置中指定。
@@ -107,7 +109,7 @@ KeySkinBridge/
 │   ├── Translate.cs / VFormat.cs  # Malody 4.x -> Malody V 转换与 Protobuf 封装
 │   ├── Reverse*.cs                # Malody V -> Malody 4.x 反向转换
 │   ├── OsuSkin.cs / OsuToMalody.cs / MalodyToOsu.cs  # osu!mania 双向转换
-│   ├── LnCutAdjust.cs / LnCutStandalone.lua          # 同版本投机取巧与零 GC 长条缩短
+│   ├── LnCutAdjust.cs / LnCutStandalone.lua          # 同版本调整与长条缩短
 │   ├── OsuSim.cs / OsuSim.lua     # Malody V 实时 osu!mania 模拟 HUD 与 Note-Lock 引擎
 │   └── *.lua                      # Malody V 运行时适配脚本（贴图、计分、动画、清理等）
 ├── tests/                         # 自动化回归测试套件（Python + xLua）
@@ -117,6 +119,9 @@ KeySkinBridge/
 ---
 
 ## 技术文档与发布记录
+
+- [2.1.3 性能审查、测试结果与升级方式](docs/release-2.1.3.md)
+- [2.1.2](docs/release-2.1.2.md) · [2.1.1](docs/release-2.1.1.md)
 
 - [2.1.0 桌面重构与审查记录](docs/release-2.1.0.md)
 

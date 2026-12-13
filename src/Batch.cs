@@ -93,8 +93,8 @@ namespace KeySkin
         public string Badge => Format == SkinFormat.Malody4 ? "4.x" : Format == SkinFormat.MalodyV ? "V" : "osu!";
         public string Tile => Format == SkinFormat.Malody4 ? "#243650" : Format == SkinFormat.MalodyV ? "#1D403F" : "#462E44";
         public string Tint => Format == SkinFormat.Malody4 ? "#94C9FF" : Format == SkinFormat.MalodyV ? "#71E3CE" : "#F5B3D6";
-        public int[] OutputKeys => Format == SkinFormat.OsuMania && !Route.Same
-            ? Keys.Where(k => k >= 3 && k <= 10).ToArray() : Keys;
+        int[] crossKeys;
+        public int[] OutputKeys => Format == SkinFormat.OsuMania && !Route.Same ? crossKeys : Keys;
         public string KeyText
         {
             get
@@ -118,11 +118,27 @@ namespace KeySkin
         public string Block, Failure;
         public bool Running;
         public readonly List<string> Written = new List<string>();
-        public bool CanRemove { get; set; } = true;
+        bool canRemove = true;
+        public bool CanRemove
+        {
+            get => canRemove;
+            set
+            {
+                if (canRemove == value) return;
+                canRemove = value;
+                PropertyChanged?.Invoke(this, CanRemoveEvent);
+            }
+        }
 
         public event PropertyChangedEventHandler PropertyChanged;
-        public void Notify() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
-        public void Reset() { Written.Clear(); Failure = null; Running = false; }
+        static readonly PropertyChangedEventArgs CanRemoveEvent = new PropertyChangedEventArgs(nameof(CanRemove));
+        static readonly PropertyChangedEventArgs RefreshEvent = new PropertyChangedEventArgs(null);
+        public void Notify() => PropertyChanged?.Invoke(this, RefreshEvent);
+        public void Reset()
+        {
+            if (Written.Count == 0 && Failure == null && !Running) return;
+            Written.Clear(); Failure = null; Running = false; Notify();
+        }
 
         public static string Normalize(string input)
         {
@@ -163,6 +179,7 @@ namespace KeySkin
                 }
             }
             catch (Exception ex) { job.ProbeNote = ex.Message; }
+            job.crossKeys = job.Keys.Where(k => k >= 3 && k <= 10).ToArray();
             return job;
         }
     }

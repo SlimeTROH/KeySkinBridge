@@ -39,9 +39,11 @@ namespace KeySkin
         public int Keys => Lanes.Length;
         public double DetectedCut;
         public OsuSimOptions Saved;
+        public byte[][] JudgeImages;
         public bool Demo;
         public readonly List<double[]> OriginalHud = new List<double[]>();
         readonly Dictionary<string,BitmapSource> sprites = new Dictionary<string,BitmapSource>(StringComparer.OrdinalIgnoreCase);
+        internal BitmapSource Cached(string file) => sprites.TryGetValue(file,out var image) ? image : null;
         public PreviewData(int keys)
         {
             if (keys < 1 || keys > 18) throw new InvalidDataException("不支持此键数的预览。");
@@ -114,6 +116,10 @@ namespace KeySkin
                     int k = Choose(osu.Mania.Keys);
                     result = new PreviewData(k) { Modes = osu.Mania.Keys.ToArray() };
                     result.ReadMania(osu,osu.Mania[k],aspect);
+                    // Use the already-open archive and its decoded sprite cache.
+                    // Optional grade art must not prevent a note preview.
+                    try { result.JudgeImages = OsuSim.ReadJudges(osu); }
+                    catch (InvalidDataException) { }
                 }
                 if (!result.Lanes.Any(l => l.Tap != null || l.Head != null || l.Body != null))
                     throw new InvalidDataException("没有可显示的音符贴图。需要内置资源的皮肤请在高级设置中指定 skin.dll。");
@@ -182,10 +188,11 @@ namespace KeySkin
     {
         public static PreviewData ReadPreview(Archive ar,string entry,double aspect)
         {
-            var skin = new ReverseSkin(ar,entry,aspect,0,for4xRuntime:false);
+            var parsed = new VMsg(ar.Read(entry,16<<20));
+            var skin = new ReverseSkin(ar,entry,aspect,0,for4xRuntime:false,parsed:parsed);
             var data = new PreviewData(skin.Keys) { DetectedCut = skin.SourceLnCutPx };
             var saved = new OsuSimOptions();
-            if (OsuSim.TryReadFromVAsm(ar.Read(entry,16<<20),saved,out double cut)) data.Saved = saved;
+            if (OsuSim.TryReadFromVAsm(parsed,saved,out double cut)) data.Saved = saved;
             if (cut >= 0) data.DetectedCut = cut;
             skin.FillPreview(data);
             return data;
@@ -201,7 +208,8 @@ namespace KeySkin
             BitmapSource Pic(VMsg image)
             {
                 string file = ImagePath(image);
-                return file == null ? null : preview.Image(ReadSource(file),file);
+                if (string.IsNullOrEmpty(file)) return null;
+                return preview.Cached(file) ?? preview.Image(ReadSource(file),file);
             }
             for (int i=0; i<Keys; i++)
             {

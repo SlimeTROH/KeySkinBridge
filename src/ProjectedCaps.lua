@@ -5,12 +5,12 @@ do
     local unity,tmpV2,tmpV3,staticBounds,root,camera,before,after,types,frameTick
     local views,hidden={},{}
 
-    local function restore()
+    local function restore(safe)
         for i=#hidden,1,-1 do
             local part=hidden[i]
             hidden[i]=nil
-            if not part.native:Equals(nil) then part.native.enabled=true end
-            if part.active and not part.active:Equals(nil) then part.active.enabled=false end
+            if not safe or not part.native:Equals(nil) then part.native.enabled=true end
+            if part.active and (not safe or not part.active:Equals(nil)) then part.active.enabled=false end
             part.active=nil
         end
     end
@@ -24,7 +24,7 @@ do
     end
     local function unmount()
         projectCaps=nil
-        restore()
+        restore(true)
         if before then
             cameraListener('onPreCull',before,false)
             before=nil
@@ -66,16 +66,20 @@ do
         -- world space. Let SpriteRenderer generate the corners and let
         -- the track camera handle perspective and viewport clipping.
         local a=sourceAxes
+        if part.nonCentered==sprite then return false end
         if part.art~=sprite then
             local rect,pivot=sprite.rect,sprite.pivot
-            if math.abs(pivot.x-rect.width*.5)+math.abs(pivot.y-rect.height*.5)>.01 then return false end
+            if math.abs(pivot.x-rect.width*.5)+math.abs(pivot.y-rect.height*.5)>.01 then
+                part.nonCentered=sprite
+                return false
+            end
             if not part.copy then
                 local obj=unity.GameObject('4.x cap')
                 obj.layer=part.go.layer
                 part.pose=obj.transform
                 part.pose:SetParent(note,false)
                 part.copy=obj:AddComponent(types.sprite)
-                part.copy.sortingLayerID=part.native.sortingLayerID
+                part.copy.enabled=false
             end
             local ppu=sprite.pixelsPerUnit
             part.factorX,part.factorY=ppu/rect.width,ppu/rect.height
@@ -83,6 +87,7 @@ do
             part.art=sprite
         end
         local tr,sr=part.pose,part.copy
+        if part.layer2~=part.layer then sr.sortingLayerID=part.layer;part.layer2=part.layer end
         if part.material2~=material then sr.sharedMaterial=material;part.material2=material end
         if part.angle~=a.angle then tr.localRotation=a.rotation;part.angle=a.angle end
         if part.order2~=order then sr.sortingOrder=order;part.order2=order end
@@ -112,18 +117,29 @@ do
     local function drawCap(note,part,cap,point,owner,order,sameNote,nearHit,idx)
         if not part then return end
         local native=part.native
+        -- A hidden tail may have skipped the spawn frame of its new owner.
+        -- The head sprite can also change later when a chord mate appears.
+        sameNote=sameNote and part.tick==frameTick-1
         if not native.enabled or ((not sameNote or nearHit) and not part.go.activeInHierarchy) then return end
-        local sprite,material
-        if sameNote and part.cachedSprite and part.cachedMat then
-            sprite,material=part.cachedSprite,part.cachedMat
-        else
-            sprite,material=native.sprite,native.sharedMaterial
-            part.cachedSprite,part.cachedMat=sprite,material
+        if cap[3]<=0 or cap[4]<=0 then
+            native.enabled=false
+            hidden[#hidden+1]=part
+            return
         end
-        if not sprite or not material then return end
+        local sprite=native.sprite
+        if not sprite then return end
+        sameNote=sameNote and part.cachedSprite==sprite
+        if not sameNote then
+            part.cachedSprite,part.cachedMat=sprite,native.sharedMaterial
+            part.layer=native.sortingLayerID
+            part.cachedOrder=nil
+            part.hasCol2,part.lastTint=false,nil
+        end
+        local material=part.cachedMat
+        if not material then return end
+        part.tick=frameTick
         native.enabled=false
         hidden[#hidden+1]=part
-        if cap[3]<=0 or cap[4]<=0 then return end
         local left,right=cap[1]-cap[3]*.5,cap[1]+cap[3]*.5
         local bottom=cap[2]-cap[4]*.5
         local lower,upper=bottom,bottom+cap[4]
@@ -150,6 +166,7 @@ do
             part.block:SetColor('_RendererColor',unity.Color.white)
             part.renderer:SetPropertyBlock(part.block)
             part.sprite,part.material=sprite,material
+            part.uvDirty=true
         end
         local tint=part.lastTint
         if (not sameNote) or (not tint) or (nearHit and ((frameTick+idx)%3==0)) then
@@ -158,7 +175,7 @@ do
         end
         local dirty=part.r~=tint.r or part.g~=tint.g or part.b~=tint.b or part.a~=tint.a
         local clipped=lower>bottom or upper<bottom+cap[4]
-        local updateUV=newSprite or clipped or part.clipped
+        local updateUV=part.uvDirty or clipped or part.clipped
         for row=0,1 do
             local y=row==0 and lower or upper
             local lx,ly,lz,rx,ry,rz
@@ -186,9 +203,10 @@ do
         if updateUV then
             mesh.uv=part.uv
             part.clipped=clipped
+            part.uvDirty=false
         end
         if dirty then mesh.colors=part.colors;part.r,part.g,part.b,part.a=tint.r,tint.g,tint.b,tint.a end
-        if newSprite then part.renderer.sortingLayerID=native.sortingLayerID end
+        if part.meshLayer~=part.layer then part.renderer.sortingLayerID=part.layer;part.meshLayer=part.layer end
         if part.order~=order then part.renderer.sortingOrder=order;part.order=order end
         part.active=part.renderer
         part.renderer.enabled=true
@@ -212,7 +230,7 @@ do
                         views[i]=view
                     end
                     local noteId=item.data
-                    local sameNote=(noteId~=nil and view.noteId==noteId)
+                    local sameNote=noteId~=nil and view.noteId==noteId and view.tick==frameTick-1 and view.hold==item.isHold
                     local nearHit=(item.t==nil) or (item.t<=0.25)
                     local hold=item.isHold
                     local a,b
@@ -227,7 +245,7 @@ do
                     end
                     drawCap(note,view.head,head,point,owner,a,sameNote,nearHit,i)
                     if hold then drawCap(note,view.tail,tail,point,owner,b,sameNote,nearHit,i) end
-                    view.noteId=noteId
+                    view.noteId,view.tick,view.hold=noteId,frameTick,hold
                 end
             end
         end
@@ -235,7 +253,7 @@ do
     local function mount()
         unity=CS.UnityEngine
         tmpV2,tmpV3=unity.Vector2(0,0),unity.Vector3(0,0,0)
-        staticBounds=unity.Bounds(unity.Vector3(0,0,0),unity.Vector3(1e5,1e5,1e5))
+        staticBounds=unity.Bounds and unity.Bounds(unity.Vector3(0,0,0),unity.Vector3(1e5,1e5,1e5))
         frameTick=0
         local go=unity.GameObject.Find('RootPlay/Track 3D/Track Scale/Track Rect/Track Anchor/Track/Content/Notes')
         local eye=unity.GameObject.Find('RootPlay/Camera')

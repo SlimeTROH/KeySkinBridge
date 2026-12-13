@@ -78,6 +78,7 @@ namespace KeySkin
 
     internal sealed class OsuAnim
     {
+        public bool HasMoreFrames;
         public readonly List<OsuSprite> Frames = new List<OsuSprite>();
         public bool ExplicitMissing;
         public bool IsEmpty => Frames.Count == 0;
@@ -493,7 +494,7 @@ namespace KeySkin
             return DecodeArchiveImage(path, scale, allowUltraTall);
         }
 
-        public OsuAnim ResolveAnimation(string customValue, string defaultBase, bool allowAnim = true, bool allowUltraTall = false)
+        public OsuAnim ResolveAnimation(string customValue, string defaultBase, bool allowAnim = true, bool allowUltraTall = false, bool firstOnly = false)
         {
             var anim = new OsuAnim();
             bool hasCustom = !string.IsNullOrWhiteSpace(customValue);
@@ -516,6 +517,9 @@ namespace KeySkin
                     {
                         string fi = FindExactImageFile(basePath + "-" + i.ToString(CultureInfo.InvariantCulture), out double si);
                         if (fi == null) break;
+                        // The note slots use one frame. Preserve the first decodable
+                        // frame and the warning, without inflating discarded frames.
+                        if (firstOnly && !anim.IsEmpty) { anim.HasMoreFrames = true; break; }
                         var spi = DecodeArchiveImage(fi, si, allowUltraTall);
                         if (spi != null) anim.Frames.Add(spi);
                     }

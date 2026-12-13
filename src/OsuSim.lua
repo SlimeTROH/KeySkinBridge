@@ -2,8 +2,8 @@
 -- Inspired by Anson_98's OsuJudge.lua & MalodyOsuCounter (note lock state machine), rewritten cleanly with:
 --   1. Native Malody V in-game "// 皮肤变量" (type=98) auto-injected (zero manual setup)
 --   2. Automatic Turbo Mode Tail-Judge (JudgeAtEnd) detection (no manual toggle mismatch)
---   3. Non-tail-judge rule: LN tail defaults to full marks PF & early release NEVER reduces Acc/Score
---   4. Independent real-time osu!mania Note-Lock state machine (O(1) per frame, zero GC, never clipped by Malody Judge E)
+--   3. Track release and regrip inside each hold's tail window.
+--   4. Independent real-time osu!mania Note-Lock state machine
 --      with seamless OnHit() fallback for AutoPlay (Marlo)
 --   5. Animation-preserving optional 6-tier osu! judgement sprite swap
 -- Shared only inside this script chunk. Older embedded SceneCleanup versions
@@ -267,7 +267,7 @@ local function installKeyBridgeOsuSim()
         xPct = 50.0, yPct = 28.0, scalePct = 100.0, bakedScale = 100.0,
         mBest = 36.0, mCool = 76.0, mGood = 110.0, halfSpan = 127.5,
         rootGo = nil, ticks = nil, head = 1, activeCount = 0,
-        posLut = nil, avgLut = nil, alphaLut = nil, gradeCol = nil,
+        posVec = nil, avgVec = nil, alphaLut = nil, gradeCol = nil,
         avgRt = nil, avgCg = nil, normSum = 0.0, avgCount = 0, hasAvg = false,
         dirty = false, lastFlush = -1e9, lastIdx = 0,
         modMode = false, mBg = nil, mR = nil, mAvg = nil, mTicks = nil,
@@ -326,7 +326,7 @@ local function installKeyBridgeOsuSim()
     local combo_anim_active = false
     local combo_last_sc = -1
     local rel_tmp = {}
-    local v1tk = { nxt = {}, seg = {}, broke = {}, held = 0 }
+    local v1tk = { nxt = {}, seg = {}, broke = {}, held = 0, nextDue = math.huge }
     local mob = {
         judgeMode = false, jMods = {}, jOrigX = 0, jOrigY = 0, jHasOrig = false,
         jX = 0, jY = 0, curJr = nil, lsc = -1, ldy = -999, lal = -1,
@@ -370,13 +370,13 @@ local function installKeyBridgeOsuSim()
     local obj_finished = {}       -- [idx] -> bool
     local obj_active_seq = {}     -- [idx] -> current press sequence id or nil
     local obj_active_t = {}       -- [idx] -> current press start time_ms
-    local obj_spans = {}          -- [idx] -> list of { s, e, seq }
+    local obj_contact = {}        -- [idx] -> chosen sequence within the tail window
     local obj_tail_due = {}       -- [idx] -> true if non-tail-judge auto-tail deadline already passed before late head judgement
     local press_seq = 0
-    local last_clock = nil
     -- Pre-sorted deadlines array: O(1) amortized check per frame!
     local dl_time, dl_kind, dl_idx = {}, {}, {}
     local dl_ptr, dl_len = 1, 0
+    local indexed_notes,indexed_holds
 
     local function ensure_lane(lane)
         local st = ln_state[lane]
@@ -433,7 +433,7 @@ local function installKeyBridgeOsuSim()
         end
         if not hud_dirty then return end
         if not now_ms then now_ms = now_real_ms() end
-        if (not force) and (now_ms - last_hud_flush_ms < 50) then return end
+        if (not force) and now_ms>=last_hud_flush_ms and (now_ms - last_hud_flush_ms < 50) then return end
         last_hud_flush_ms = now_ms
         hud_dirty = false
         if node_acc then
@@ -554,7 +554,7 @@ local function installKeyBridgeOsuSim()
         local sp = last_osu_jr and judge_sprites[last_osu_jr]
         if not judge_sprite_dirty then
             local tnow = now_real_ms()
-            if tnow - last_precull_ms < 16 then return end
+            if tnow >= last_precull_ms and tnow - last_precull_ms < 16 then return end
             last_precull_ms = tnow
         else
             judge_sprite_dirty = false
@@ -591,7 +591,7 @@ local function installKeyBridgeOsuSim()
     local function tick_visual_anim(t_now, force)
         if not active then return end
         if not t_now then t_now = now_real_ms() end
-        if (not force) and (t_now - last_anim_ms < 8) then return end
+        if (not force) and t_now >= last_anim_ms and (t_now - last_anim_ms < 8) then return end
         last_anim_ms = t_now
         if use_osu_judge6 and (#native_judges > 0 or mob.judgeMode) and judge_anim_active and last_osu_jr then
             local dt = (t_now - judge_anim_t0_ms) * 0.001
@@ -956,13 +956,14 @@ local function installKeyBridgeOsuSim()
                 end
             end
         end)
-        hb.ticks, hb.posLut, hb.avgLut, hb.alphaLut, hb.gradeCol = nil, nil, nil, nil, nil
-        hb.avgRt, hb.avgCg = nil, nil
+        hb.ticks, hb.posVec, hb.avgVec, hb.alphaLut, hb.gradeCol = nil, nil, nil, nil, nil
+        hb.avgRt, hb.avgCg, hb.lastMean = nil, nil, nil
         hb.head, hb.activeCount, hb.normSum, hb.avgCount, hb.hasAvg = 1, 0, 0.0, 0, false
         hb.dirty, hb.lastFlush, hb.lastIdx = false, -1e9, 0
     end
 
     local function reset_hit_bar()
+        hb.lastMean=nil
         hb.head, hb.activeCount, hb.normSum, hb.avgCount, hb.hasAvg = 1, 0, 0.0, 0, false
         hb.dirty, hb.lastFlush, hb.lastIdx = false, -1e9, 0
         if hb.ticks then
@@ -981,6 +982,7 @@ local function installKeyBridgeOsuSim()
                 for i = 1, #hb.mTicks do
                     local t = hb.mTicks[i]
                     t.alive = false; t.la = 0; t.norm = 0; t.inAvg = false
+                    t.lastX=nil
                     if t.mod then t.mod.Alpha = 0; t.mod.X = -5000 end
                 end
             end
@@ -992,6 +994,7 @@ local function installKeyBridgeOsuSim()
         destroy_hit_bar()
         if (not active and not hb.barOnly) or not hb.show then return end
         if CS then
+        local rootGo
         local ok, err = pcall(function()
             local U = CS.UnityEngine
             local cvType     = get_cs_type("UnityEngine.Canvas, UnityEngine.UIModule")
@@ -1004,7 +1007,7 @@ local function installKeyBridgeOsuSim()
 
             -- Dedicated ScreenSpaceOverlay Canvas (isolated from Skin Foreground Canvas -> zero main-Canvas rebuilds,
             -- never culled by Camera.cullingMask=3584, never occluded by 3D tilted tracks or BGA, auto-destroyed with Play scene!)
-            local rootGo = U.GameObject("KeyBridge_OsuHitBar")
+            rootGo = U.GameObject("KeyBridge_OsuHitBar")
             local cv = rootGo:AddComponent(cvType)
             if rmType then cv.renderMode = CS.System.Enum.ToObject(rmType, 0) end
             cv.sortingOrder = 50
@@ -1081,14 +1084,10 @@ local function installKeyBridgeOsuSim()
             end
             hb.halfSpan = halfSpan
 
-            -- Pre-cached 1px-precision position LUTs (-160..+160 px) -> smooth clustering & ZERO gameplay GC!
-            local posLut, avgLut = {}, {}
-            for i = -160, 160 do
-                posLut[i] = U.Vector2(i * 1.0, 0)
-                avgLut[i] = U.Vector2(i * 1.0, 12.5)
-            end
-            hb.posLut = posLut
-            hb.avgLut = avgLut
+            -- RectTransform copies Vector2 by value. Reuse two boxed vectors
+            -- instead of allocating 642 lookup entries each time a song loads.
+            hb.posVec = U.Vector2(0, 0)
+            hb.avgVec = U.Vector2(0, 12.5)
 
             -- Pre-baked rank-decay opacity curve for an 80-hit FIFO queue (osu!-style density clustering):
             -- Rank 0 (latest hit) flashes bright; older ticks stay semi-transparent and naturally stack brighter where hits cluster!
@@ -1124,7 +1123,10 @@ local function installKeyBridgeOsuSim()
             hb.avgCg = acg
             hb.rootGo = rootGo
         end)
-        if not ok then Game:Log("KeyBridge HitBar: " .. tostring(err)) end
+        if not ok then
+            if rootGo then pcall(function() CS.UnityEngine.Object.Destroy(rootGo) end) end
+            Game:Log("KeyBridge HitBar: " .. tostring(err))
+        end
         end
 
         -- Pure official-API mobile fallback (iOS / Android when CS Canvas is unavailable or IL2CPP-stripped):
@@ -1163,6 +1165,7 @@ local function installKeyBridgeOsuSim()
             if hb.mAvg then
                 hb.mAvg.ScaleX = relSc
                 hb.mAvg.ScaleY = relSc
+                hb.mAvg.Y = hb.mBgY + hb.mAvgDy
                 hb.mAvg.Alpha = 0
                 hb.mAvg.X = -5000
             end
@@ -1171,7 +1174,7 @@ local function installKeyBridgeOsuSim()
 
     local function flush_hit_bar(now_ms, force)
         if not hb.dirty then return end
-        if (not force) and now_ms and (now_ms - hb.lastFlush) < 16.0 then return end
+        if (not force) and now_ms and now_ms>=hb.lastFlush and (now_ms - hb.lastFlush) < 16.0 then return end
         hb.dirty = false
         if now_ms then hb.lastFlush = now_ms end
         local idx = hb.lastIdx
@@ -1200,7 +1203,14 @@ local function installKeyBridgeOsuSim()
                 end
                 local ai = floor((hb.normSum / hb.avgCount) * 160 + 0.5)
                 if ai < -160 then ai = -160 elseif ai > 160 then ai = 160 end
-                if hb.avgRt then hb.avgRt.anchoredPosition = hb.avgLut[ai] end
+                if hb.avgRt and hb.lastMean~=ai then
+                    hb.avgVec.x=ai
+                    hb.avgRt.anchoredPosition=hb.avgVec
+                    hb.lastMean=ai
+                end
+            elseif hb.hasAvg then
+                hb.hasAvg=false
+                if hb.avgCg then hb.avgCg.alpha=0 end
             end
         elseif hb.modMode and hb.mTicks and #hb.mTicks > 0 and idx > 0 then
             local mticks = hb.mTicks
@@ -1222,12 +1232,17 @@ local function installKeyBridgeOsuSim()
             end
             if hb.avgCount > 0 and hb.mAvg then
                 local meanNorm = clamp(hb.normSum / hb.avgCount, -1.0, 1.0)
-                hb.mAvg.X = hb.mBgX + meanNorm * hb.mHalfW
-                hb.mAvg.Y = hb.mBgY + hb.mAvgDy
+                if hb.lastMean~=meanNorm then
+                    hb.mAvg.X = hb.mBgX + meanNorm * hb.mHalfW
+                    hb.lastMean=meanNorm
+                end
                 if not hb.hasAvg then
                     hb.hasAvg = true
                     hb.mAvg.Alpha = 95
                 end
+            elseif hb.hasAvg and hb.mAvg then
+                hb.hasAvg=false
+                hb.mAvg.Alpha=0
             end
         end
     end
@@ -1257,8 +1272,12 @@ local function installKeyBridgeOsuSim()
                 t.alive = true
                 hb.activeCount = hb.activeCount + 1
             end
-            t.rt.anchoredPosition = hb.posLut[bi]
-            t.img.color = hb.gradeCol[jr]
+            if t.lastX~=bi then
+                hb.posVec.x=bi
+                t.rt.anchoredPosition=hb.posVec
+                t.lastX=bi
+            end
+            if t.lastGrade~=jr then t.img.color=hb.gradeCol[jr]; t.lastGrade=jr end
             t.la = 1.0
             t.cg.alpha = 1.0
 
@@ -1273,7 +1292,6 @@ local function installKeyBridgeOsuSim()
             end
             hb.lastIdx = idx
             hb.dirty = true
-            if not CS then flush_hit_bar(nil, true) end
         elseif hb.modMode and hb.mTicks and #hb.mTicks > 0 then
             local mticks = hb.mTicks
             local cap = #mticks
@@ -1290,8 +1308,8 @@ local function installKeyBridgeOsuSim()
                 hb.activeCount = hb.activeCount + 1
             end
             if t.mod then
-                t.mod.X = hb.mBgX + norm * hb.mHalfW
-                t.mod.Y = hb.mBgY
+                if t.lastX==nil then t.mod.Y=hb.mBgY end
+                if t.lastX~=norm then t.mod.X=hb.mBgX+norm*hb.mHalfW; t.lastX=norm end
                 t.la = 100
                 t.mod.Alpha = 100
             end
@@ -1306,7 +1324,6 @@ local function installKeyBridgeOsuSim()
             end
             hb.lastIdx = idx
             hb.dirty = true
-            if not CS then flush_hit_bar(nil, true) end
         end
     end
 
@@ -1702,7 +1719,7 @@ local function installKeyBridgeOsuSim()
         if is_score_v2 then
             local next_c = (jr >= 1 and jr <= 5) and (osu_combo + 1) or 0
             if tail_early_bad and (not is_lazer) then next_c = 1 end
-            set_osu_combo(next_c, not use_independent_engine)
+            set_osu_combo(next_c, false)
             perfect_osu_combo = perfect_osu_combo + 1
             combo_coeff = combo_coeff + calc_combo_coeff(osu_combo, jr)
             local denom = (max_combo_coeff > 0) and max_combo_coeff or 1
@@ -1714,9 +1731,9 @@ local function installKeyBridgeOsuSim()
             score_num = min(1000000, combo_score + acc_score)
         else
             if jr == 6 then
-                set_osu_combo(0, not use_independent_engine)
+                set_osu_combo(0, false)
             elseif not skip_v1_combo_inc then
-                set_osu_combo(osu_combo + 1, not use_independent_engine)
+                set_osu_combo(osu_combo + 1, false)
             end
             local denom = max(1, notes_count)
             local base_score = (500000 / denom) * (hit_score_v1_value[jr] / 320)
@@ -1726,8 +1743,6 @@ local function installKeyBridgeOsuSim()
         end
 
         hud_dirty = true
-        -- Keep headless tests / fallback responsive without hammering TMP every hit in 1000+ FPS Unity gameplay:
-        if not CS then flush_hud(true) end
         tail_early_bad = false
     end
 
@@ -1746,9 +1761,17 @@ local function installKeyBridgeOsuSim()
     local function ind_close_span(idx, time_ms)
         local seq = obj_active_seq[idx]
         if not seq then return end
-        local sp = obj_spans[idx]
-        if not sp then sp = {}; obj_spans[idx] = sp end
-        sp[#sp + 1] = { s = obj_active_t[idx], e = time_ms, seq = seq }
+        -- Only the winning contact sequence is needed. Tail-off uses the last
+        -- overlapping span, v1 tail-on the first; lazer tail-on tests the last press.
+        local note = chart_notes[idx]
+        if has_tail_judge and is_score_v2 then
+            if is_lazer then obj_contact[idx] = seq end
+        elseif not has_tail_judge or not obj_contact[idx] then
+            local factor = is_score_v2 and 1.5 or 1
+            if time_ms >= note.en-W.meh*factor and obj_active_t[idx] <= note.en+W.ok*factor then
+                obj_contact[idx] = seq
+            end
+        end
         obj_active_seq[idx] = nil
         obj_active_t[idx] = nil
         v1tk.nxt[idx] = nil
@@ -1760,7 +1783,8 @@ local function installKeyBridgeOsuSim()
     end
 
     local function ind_tick_v1_holds(up_to_ms)
-        if is_score_v2 or v1tk.held <= 0 then return end
+        if is_score_v2 or v1tk.held <= 0 or up_to_ms < v1tk.nextDue then return end
+        local due = math.huge
         local nxt, seg = v1tk.nxt, v1tk.seg
         for _, ah in pairs(active_holds) do
             for idx in pairs(ah) do
@@ -1774,9 +1798,11 @@ local function installKeyBridgeOsuSim()
                         seg[idx] = (seg[idx] or 0) + gained
                         set_osu_combo(osu_combo + gained)
                     end
+                    if nxt[idx] <= en and nxt[idx] < due then due = nxt[idx] end
                 end
             end
         end
+        v1tk.nextDue = due
     end
 
     local function ind_finish_hold(idx, time_ms, forced_miss, release_off_real)
@@ -1788,6 +1814,8 @@ local function installKeyBridgeOsuSim()
             if is_score_v2 then apply_grade(6, false) end
         end
         ind_close_span(idx, time_ms)
+        local contact = obj_contact[idx]
+        obj_contact[idx] = nil
         obj_finished[idx] = true
         obj_tail_due[idx] = nil
         ind_update_prefix(n.col)
@@ -1797,23 +1825,12 @@ local function installKeyBridgeOsuSim()
             -- Score v1: [n.en - W.meh, n.en + W.ok]; Score v2 / Lazer: [n.en - 1.5*W.meh, n.en + 1.5*W.ok].
             -- Dropping before tail window without regrip -> MISS;
             -- v1 early head (W.meh, W.miss] (or missed head / regrip) held into tail window -> 50 (MEH).
-            local left  = n.en - (is_score_v2 and (W.meh * 1.5) or W.meh)
-            local right = n.en + (is_score_v2 and (W.ok * 1.5)  or W.ok)
-            local contact = nil
-            if not forced_miss then
-                local sp = obj_spans[idx]
-                if sp then
-                    for i = #sp, 1, -1 do
-                        local seg = sp[i]
-                        if seg.e >= left and seg.s <= right then contact = seg; break end
-                    end
-                end
-            end
+            if forced_miss then contact = nil end
             if is_score_v2 then
                 local tjr
                 if not contact then
                     tjr = 6
-                elseif is_lazer and (obj_head_jr[idx] == 6 or v1tk.broke[idx] or contact.seq ~= obj_head_seq[idx]) then
+                elseif is_lazer and (obj_head_jr[idx] == 6 or v1tk.broke[idx] or contact ~= obj_head_seq[idx]) then
                     tjr = 5
                 elseif (not is_lazer) and v1tk.broke[idx] then
                     tjr = 5
@@ -1825,7 +1842,7 @@ local function installKeyBridgeOsuSim()
                 local fjr
                 if not contact then
                     fjr = 6
-                elseif obj_head_jr[idx] == 6 or contact.seq ~= obj_head_seq[idx] then
+                elseif obj_head_jr[idx] == 6 or contact ~= obj_head_seq[idx] then
                     fjr = 5
                 else
                     fjr = judge_v1_ln(obj_head_off[idx] or 0, 0, true)
@@ -1833,7 +1850,7 @@ local function installKeyBridgeOsuSim()
                 local seg_ticks = v1tk.seg[idx] or 0
                 v1tk.seg[idx] = nil
                 local skip_inc = (fjr <= 5) and (
-                    (obj_head_jr[idx] ~= nil and obj_head_jr[idx] <= 5 and contact and contact.seq == obj_head_seq[idx])
+                    (obj_head_jr[idx] ~= nil and obj_head_jr[idx] <= 5 and contact and contact == obj_head_seq[idx])
                     or (seg_ticks > 0)
                 )
                 -- osu!stable Score v1: emit the single LN judgement sprite upon completion
@@ -1853,9 +1870,7 @@ local function installKeyBridgeOsuSim()
                 tjr = judge_offset_independent(release_off_real, false, true, 1.5) or 6
                 local cap_meh
                 if is_lazer then
-                    local sp = obj_spans[idx]
-                    local last_seg = (sp and #sp > 0) and sp[#sp] or nil
-                    cap_meh = (obj_head_jr[idx] == 6) or v1tk.broke[idx] or (not last_seg) or (last_seg.seq ~= obj_head_seq[idx])
+                    cap_meh = (obj_head_jr[idx] == 6) or v1tk.broke[idx] or (not contact) or (contact ~= obj_head_seq[idx])
                 else
                     cap_meh = (v1tk.broke[idx] == true)
                 end
@@ -1870,22 +1885,13 @@ local function installKeyBridgeOsuSim()
             -- Score v1 + Tail judge ON: official osu!wiki (HitCircleManiaLong.cs#L235-L296)
             -- combined head+tail error; holding continuously past end+OK evaluates with tail_err = W.ok+1
             -- (e.g. accurate head + overhold -> GOOD/OK, poor head -> MEH); regrip or missed head yields MEH (5).
-            local fjr, contact = nil, nil
+            local fjr
             if forced_miss then
                 fjr = 6
             else
-                local left = n.en - W.meh
-                local right = n.en + W.ok
-                local sp = obj_spans[idx]
-                if sp then
-                    for i = 1, #sp do
-                        local seg = sp[i]
-                        if seg.e >= left and seg.s <= right then contact = seg; break end
-                    end
-                end
                 if not contact then
                     fjr = 6
-                elseif obj_head_jr[idx] == 6 or contact.seq ~= obj_head_seq[idx] then
+                elseif obj_head_jr[idx] == 6 or contact ~= obj_head_seq[idx] then
                     fjr = 5
                 else
                     local eff_tail_off = (release_off_real ~= nil) and release_off_real or W_OKP
@@ -1896,7 +1902,7 @@ local function installKeyBridgeOsuSim()
             local seg_ticks = v1tk.seg[idx] or 0
             v1tk.seg[idx] = nil
             local skip_inc = (fjr <= 5) and (
-                (obj_head_jr[idx] ~= nil and obj_head_jr[idx] <= 5 and contact and contact.seq == obj_head_seq[idx])
+                (obj_head_jr[idx] ~= nil and obj_head_jr[idx] <= 5 and contact and contact == obj_head_seq[idx])
                 or (seg_ticks > 0)
             )
             apply_grade(fjr, false, skip_inc)
@@ -1948,7 +1954,6 @@ local function installKeyBridgeOsuSim()
 
     ind_advance = function(now_ms)
         if not use_independent_engine then return end
-        last_clock = now_ms
         while dl_ptr <= dl_len and dl_time[dl_ptr] < now_ms do
             local kind = dl_kind[dl_ptr]
             local idx = dl_idx[dl_ptr]
@@ -2023,6 +2028,7 @@ local function installKeyBridgeOsuSim()
                     obj_active_t[idx] = now_ms
                     if not is_score_v2 then
                         v1tk.nxt[idx] = max(now_ms, n.st) + 100
+                        v1tk.nextDue = min(v1tk.nextDue, v1tk.nxt[idx])
                         v1tk.seg[idx] = 0
                     end
                     if obj_head_jr[idx] ~= nil then
@@ -2071,18 +2077,31 @@ local function installKeyBridgeOsuSim()
     end
 
     local function build_independent_tables()
-        lanes_idx, lanes_st, first_unfinished, phys_down, active_holds = {}, {}, {}, {}, {}
+        first_unfinished, phys_down, active_holds = {}, {}, {}
         obj_head_jr, obj_head_off, obj_head_seq, obj_finished = {}, {}, {}, {}
-        obj_active_seq, obj_active_t, obj_spans, obj_tail_due = {}, {}, {}, {}
+        obj_active_seq, obj_active_t, obj_contact, obj_tail_due = {}, {}, {}, {}
         v1tk.nxt, v1tk.seg, v1tk.broke, v1tk.held = {}, {}, {}, 0
         press_seq = 0
-        last_clock = nil
+        v1tk.nextDue = math.huge
+        -- Retry reuses the immutable per-chart order and deadlines. Only
+        -- input/hold state changes between attempts with this same chart.
+        if chart_notes and indexed_notes == chart_notes then
+            dl_ptr = 1
+            for col in pairs(lanes_idx) do first_unfinished[col]=1; active_holds[col]={} end
+            return
+        end
+        indexed_notes = nil
+        indexed_holds = 0
+        lanes_idx, lanes_st = {}, {}
         dl_time, dl_kind, dl_idx = {}, {}, {}
         dl_ptr, dl_len = 1, 0
         last_note_end_ms = 0
         if not chart_notes or #chart_notes == 0 then return end
 
-        local dls = {}
+        -- One sortable integer per deadline instead of a temporary table
+        -- per head, tail and automatic tail (up to three per long note).
+        local dls, times = {}, {}
+        local stride = #chart_notes+1
         local ok_song = W.ok
         local tail_ok_song = is_score_v2 and (W.ok * 1.5) or W.ok
         for i = 1, #chart_notes do
@@ -2099,11 +2118,12 @@ local function installKeyBridgeOsuSim()
             local ls = lanes_st[col]
             li[#li + 1] = i
             ls[#ls + 1] = n.st
-            dls[#dls + 1] = { t = n.st + ok_song, k = 0, i = i }
+            dls[#dls + 1], times[i] = i, n.st + ok_song
             if n.hold then
-                dls[#dls + 1] = { t = n.en + tail_ok_song, k = 1, i = i }
+                indexed_holds = indexed_holds + 1
+                dls[#dls + 1], times[stride+i] = stride+i, n.en + tail_ok_song
                 if not has_tail_judge then
-                    dls[#dls + 1] = { t = n.en, k = 2, i = i }
+                    dls[#dls + 1], times[2*stride+i] = 2*stride+i, n.en
                 end
             end
         end
@@ -2116,14 +2136,17 @@ local function installKeyBridgeOsuSim()
             end
         end
         table.sort(dls, function(a, b)
-            if a.t ~= b.t then return a.t < b.t end
-            if a.k ~= b.k then return a.k < b.k end
-            return a.i < b.i
+            local ta,tb=times[a],times[b]
+            if ta~=tb then return ta<tb end
+            return a<b  -- kind, then original note index
         end)
         dl_len = #dls
+        dl_idx = dls
         for i = 1, dl_len do
-            dl_time[i], dl_kind[i], dl_idx[i] = dls[i].t, dls[i].k, dls[i].i
+            local code = dls[i]
+            dl_time[i], dl_kind[i], dl_idx[i] = times[code], floor(code/stride), code%stride
         end
+        indexed_notes = chart_notes
     end
 
     local function set_node_visible(key, node, visible)
@@ -2201,13 +2224,10 @@ local function installKeyBridgeOsuSim()
             node_combo.ScaleX = combo_base_scale
             node_combo.ScaleY = combo_base_scale
         end
+        if use_independent_engine then build_independent_tables() else last_note_end_ms = 0 end
         local baseN = (chart_notes and #chart_notes > 0) and #chart_notes or (tonumber(Game:ChartInfo("Note")) or 1)
         if is_score_v2 and use_independent_engine and COUNT_LN_TAIL_AS_NOTE and chart_notes then
-            local ln_cnt = 0
-            for i = 1, #chart_notes do
-                if chart_notes[i].hold then ln_cnt = ln_cnt + 1 end
-            end
-            baseN = #chart_notes + ln_cnt
+            baseN = #chart_notes + indexed_holds
         end
         notes_count = (baseN >= 1) and baseN or 1
         max_combo_coeff = max_combo_coeff_at(notes_count)
@@ -2215,7 +2235,6 @@ local function installKeyBridgeOsuSim()
         for i = 1, max(1, key_count) do ln_state[i] = { 0, 0, false, false } end
         input_type = 0
         tail_early_bad = false
-        if use_independent_engine then build_independent_tables() else last_note_end_ms = 0 end
         last_score_txt, last_acc_txt, last_combo_txt, last_ratio_txt = nil, nil, nil, nil
         if active then
             if node_score then last_score_txt = "OSU 00000000"; node_score.Text = last_score_txt end
@@ -2480,58 +2499,58 @@ local function installKeyBridgeOsuSim()
             if is_score_v2 then
                 if eff_it == 1 and r >= 1 and r <= 3 then
                     jr = judge_from_hit_event(r, off, nt, true, 1.0)
-                    ln_state[hitx] = { 1, 0, false, false }
+                    lane[1],lane[2],lane[3],lane[4] = 1, 0, false, false
                 elseif eff_it == 1 and r == 4 then
                     if lane[1] == 1 then
-                        jr = 6; ln_state[hitx] = { 0, 0, false, false }
+                        jr = 6; lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                         if COUNT_LN_TAIL_AS_NOTE then notes_count = notes_count + 1; max_combo_coeff = max_combo_coeff_at(notes_count) end
                     else
                         jr = judge_from_hit_event(r, off, nt, true, 1.0)
-                        ln_state[hitx] = { 1, 0, false, false }
+                        lane[1],lane[2],lane[3],lane[4] = 1, 0, false, false
                     end
                 elseif eff_it == 3 and r >= 1 and r <= 3 then
                     jr = judge_from_hit_event(r, off, nt, true, 1.5)
                     if jr == 5 and (not is_lazer) then tail_early_bad = true end
-                    ln_state[hitx] = { 0, 0, false, false }
+                    lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                     if COUNT_LN_TAIL_AS_NOTE then notes_count = notes_count + 1; max_combo_coeff = max_combo_coeff_at(notes_count) end
                 elseif eff_it == 3 and r == 4 then
                     if lane[1] == 0 then
-                        jr = 6; ln_state[hitx] = { 1, 0, false, false }
+                        jr = 6; lane[1],lane[2],lane[3],lane[4] = 1, 0, false, false
                     else
                         jr = judge_from_hit_event(r, off, nt, true, 1.5)
                         if jr == 5 and (not is_lazer) then tail_early_bad = true end
-                        ln_state[hitx] = { 0, 0, false, false }
+                        lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                         if COUNT_LN_TAIL_AS_NOTE then notes_count = notes_count + 1; max_combo_coeff = max_combo_coeff_at(notes_count) end
                     end
                 end
             else
                 if eff_it == 1 and r >= 1 and r <= 3 then
                     local head_jr = judge_from_hit_event(r, off, nt, false, 1.0)
-                    if off > W.miss then ln_state[hitx] = { 1, W_OKP, true, false }
-                    elseif -off > W.ok then ln_state[hitx] = { 1, W_OKP, false, false }
-                    else ln_state[hitx] = { 1, off, false, true } end
+                    if off > W.miss then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, true, false
+                    elseif -off > W.ok then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, false, false
+                    else lane[1],lane[2],lane[3],lane[4] = 1, off, false, true end
                     if head_jr and head_jr <= 5 then set_osu_combo(osu_combo + 1)
                     elseif head_jr == 6 and (not ln_state[hitx][3]) then set_osu_combo(0) end
                 elseif eff_it == 1 and r == 4 then
                     if lane[1] == 1 then
-                        jr = judge_v1_ln(lane[2], W_OKP, lane[4]); ln_state[hitx] = { 0, 0, false, false }
+                        jr = judge_v1_ln(lane[2], W_OKP, lane[4]); lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                     else
                         local head_jr = judge_from_hit_event(r, off, nt, false, 1.0)
-                        if off < 0 then ln_state[hitx] = { 1, W_OKP, false, false }
-                        elseif off > W.miss then ln_state[hitx] = { 1, W_OKP, true, false }
-                        else ln_state[hitx] = { 1, off, false, true } end
+                        if off < 0 then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, false, false
+                        elseif off > W.miss then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, true, false
+                        else lane[1],lane[2],lane[3],lane[4] = 1, off, false, true end
                         if head_jr and head_jr <= 5 then set_osu_combo(osu_combo + 1)
                         elseif head_jr == 6 and (not ln_state[hitx][3]) then set_osu_combo(0) end
                     end
                 elseif eff_it == 3 and r >= 1 and r <= 3 then
                     jr = judge_v1_ln(lane[2], (-off > W.ok) and W_OKP or off, true)
-                    ln_state[hitx] = { 0, 0, false, false }
+                    lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                 elseif eff_it == 3 and r == 4 then
                     if lane[1] == 0 then
-                        set_osu_combo(0); ln_state[hitx] = { 1, W_OKP, false, false }
+                        set_osu_combo(0); lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, false, false
                     else
                         jr = judge_v1_ln(lane[2], (off < 0) and W_OKP or off, (off >= 0) or lane[4])
-                        ln_state[hitx] = { 0, 0, false, false }
+                        lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                     end
                 end
             end
@@ -2585,11 +2604,15 @@ local function installKeyBridgeOsuSim()
     function Update(...)
         if prevUpdate then prevUpdate(...) end
         if not active then
-            if hb.barOnly and hb.dirty then flush_hit_bar(Game:Time(), false) end
+            if hb.barOnly and hb.dirty then flush_hit_bar(now_real_ms(), false) end
             return
         end
-        local now_song = Game:Time() + mob.clockBias
-        local now_real = now_song / speed_factor
+        if not (use_independent_engine and dl_ptr <= dl_len) and not (combo_dirty or hud_dirty or hb.dirty or judge_anim_active or combo_anim_active) then return end
+        local raw_ms = Game:Time()
+        local now_song = raw_ms + mob.clockBias
+        -- Animation origins use the raw clock. Applying audio correction
+        -- to animation age can skip the entrance or freeze it for 260 ms.
+        local now_real = raw_ms / speed_factor
         if use_independent_engine and dl_ptr <= dl_len then
             ind_advance(now_song)
         end
@@ -2666,8 +2689,11 @@ local function installKeyBridgeOsuSim()
         mob.pressRaw = {}
         mob.jMods = {}
         hb.mBg, hb.mR, hb.mAvg, hb.mTicks = nil, nil, nil, nil
-        saved_x, ln_state, chart_notes = {}, {}, nil
-        lanes_idx, lanes_st, active_holds, obj_spans = {}, {}, {}, {}
+        saved_x, ln_state, chart_notes, indexed_notes = {}, {}, nil, nil
+        obj_head_jr, obj_head_off, obj_head_seq, obj_finished = {}, {}, {}, {}
+        obj_active_seq, obj_active_t, obj_tail_due, first_unfinished, phys_down = {}, {}, {}, {}, {}
+        v1tk.nxt, v1tk.seg, v1tk.broke, v1tk.held = {}, {}, {}, 0
+        lanes_idx, lanes_st, active_holds, obj_contact = {}, {}, {}, {}
         dl_time, dl_kind, dl_idx = {}, {}, {}
         if prevFinish then return prevFinish(...) end
     end

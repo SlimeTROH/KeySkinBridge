@@ -7,29 +7,44 @@ do
     local straight=STRAIGHT
     local prevInit,prevUpdate,prevFinish=Init,Update,OnFinish
     local root,screen,baseScale,lastWidth,lastHeight,lastTrack,unity
-    local tiled,tiles,flippedTiles={},{},{}
+    local tiled,tiles,flippedTiles,borders={},{},{},{}
+    local warmup,rectTick=0,0
+    local function restore(sr,t)
+        if sr.sprite==t.art then sr.sprite=t.source end
+        if t.flipped then sr.transform.localRotation=t.rotation end
+        sr.drawMode=t.mode
+        t.sizer[t.property]=t.multiplier
+        t.sizer:UpdateSpriteSize()
+    end
+    local function hasBorder(sprite)
+        local result=borders[sprite]
+        if result==nil then
+            local b=sprite.border
+            result=b and (b.x>0 or b.y>0 or b.z>0 or b.w>0) or false
+            borders[sprite]=result
+        end
+        return result
+    end
     local function reset()
         for sr,t in pairs(tiled) do
-            if not sr:Equals(nil) then
-                if sr.sprite==t.art then sr.sprite=t.source end
-                if t.flipped then sr.transform.localRotation=t.rotation end
-                sr.drawMode=t.mode
-                t.sizer[t.property]=t.multiplier
-                t.sizer:UpdateSpriteSize()
-            end
+            if not sr:Equals(nil) then restore(sr,t) end
         end
         for _,sprite in pairs(tiles) do unity.Object.Destroy(sprite) end
         for _,sprite in pairs(flippedTiles) do unity.Object.Destroy(sprite) end
         if root and not root:Equals(nil) then root.localScale=baseScale end
         root,lastWidth,tiled,tiles,flippedTiles=nil,nil,{},{},{}
+        borders,warmup,rectTick={},0,0
     end
     local function updateTiles(items,count)
         for i=0,count-1 do
             local entry=items[i]
-            if entry.active and entry.hold and entry.view and entry.view.body then
-                local sr=entry.view.body
+            local sr=entry.active and entry.hold and entry.view and entry.view.body
+            if sr then
                 local t=tiled[sr]
-                if (lanes[entry.lane] or stretched[entry.lane]) and sr.sprite then
+                local sprite=sr.sprite
+                local repeatArt=lanes[entry.lane]==true
+                local source=t and sprite==t.art and t.source or sprite
+                if source and (repeatArt or stretched[entry.lane] and not hasBorder(source)) then
                     if not t then
                         local sizer=sr:GetComponent(typeof(CS.Malody.UI.UISpriteRect))
                         local key=sizer.PixelsPerUnitMultiplier~=nil and 'PixelsPerUnitMultiplier' or 'bamz'
@@ -37,11 +52,6 @@ do
                         t={sizer=sizer,mode=sr.drawMode,property=key,multiplier=sizer[key],rotation=tr.localRotation}
                         tiled[sr]=t
                     end
-                    local sprite=sr.sprite
-                    local repeatArt=lanes[entry.lane]==true
-                    if not repeatArt and sprite.border and (sprite.border.x>0 or sprite.border.y>0 or sprite.border.z>0 or sprite.border.w>0) then
-                        -- Preserve native 9-slice borders (e.g. zero-script Percy LN cut bodies)!
-                    else
                     local mode=repeatArt and unity.SpriteDrawMode.Tiled or unity.SpriteDrawMode.Sliced
                     if sprite~=t.art or sr.drawMode~=mode or (t.flipped==true)~=repeatArt then
                         if sprite==t.art then sprite=t.source end
@@ -72,13 +82,8 @@ do
                         t.sizer[t.property]=repeatArt and tr.rect.width/art.rect.width or t.multiplier
                         t.sizer:UpdateSpriteSize()
                     end
-                    end
                 elseif t then
-                    if sr.sprite==t.art then sr.sprite=t.source end
-                    if t.flipped then sr.transform.localRotation=t.rotation end
-                    sr.drawMode=t.mode
-                    t.sizer[t.property]=t.multiplier
-                    t.sizer:UpdateSpriteSize()
+                    restore(sr,t)
                     tiled[sr]=nil
                 end
             end
@@ -86,7 +91,15 @@ do
     end
     local function resize()
         if not root then return end
-        local w,h,track=screen.width,screen.height,root.rect.width
+        local w,h=screen.width,screen.height
+        if w==lastWidth and h==lastHeight then
+            if warmup>=30 then
+                rectTick=rectTick+1
+                if rectTick<60 then return end
+                rectTick=0
+            else warmup=warmup+1 end
+        else warmup,rectTick=0,0 end
+        local track=root.rect.width
         if w<=0 or h<=0 or track<=0 or w==lastWidth and h==lastHeight and track==lastTrack then return end
         local ratio=(w/h)*(720/SOURCE_WIDTH)*(1679.506/track)
         root.localScale=unity.Vector3(baseScale.x*ratio,baseScale.y*(straight and ratio or 1),baseScale.z)

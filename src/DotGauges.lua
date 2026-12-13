@@ -4,10 +4,15 @@ do
     local previousInit, previousUpdate, previousRetry=Init,Update,OnRetry
     local dots={ DOT_GAUGES }
     local fills={ FILL_GAUGES }
-    local watchers={}
+    local watchers,values={},{}
     local function fraction(g)
         local watch=watchers[g.source]
-        local value=watch and watch.Value or g.control.Value
+        local value=values[g.source]
+        if watch and value==nil then
+            value=watch.Value
+            values[g.source]=value
+        end
+        if value==nil then value=g.control.Value end
         if watch and value<0 then return nil end -- V watcher starts at −1.
         return math.max(0,math.min(1,value/100))
     end
@@ -27,7 +32,7 @@ do
         for _,g in ipairs(fills) do
             g.control=Module:Find(g.name)
             if not retry or g.source~=5 then g.fraction=nil end
-            g.lastTime=nil
+            g.lastTime,g.lastShown,g.shear,g.shearGraph=nil,nil,nil,nil
             g.image=g.control and g.control.image
         end
         for _,g in ipairs(dots) do
@@ -62,9 +67,25 @@ do
         local a=m.Alpha; local x,y=m.X,m.Y
         local angle,sx,sy=m.Rotate,m.ScaleX,m.ScaleY
         local width,height=m.Width,m.Height
-        if lit==g.lit and a==g.a and x==g.x and y==g.y and angle==g.angle and
-            sx==g.sx and sy==g.sy and width==g.w and height==g.h then return end
+        -- A new HP segment only changes the two sprites in that cell. Keep
+        -- animation transforms independent of brightness and segment changes.
+        local previous=g.lit
+        local moved=previous==nil or x~=g.x or y~=g.y or angle~=g.angle or
+            sx~=g.sx or sy~=g.sy or width~=g.w or height~=g.h
+        local faded=previous==nil or a~=g.a
+        if not moved and not faded and lit==previous then return end
         g.lit,g.a,g.x,g.y,g.angle,g.sx,g.sy,g.w,g.h=lit,a,x,y,angle,sx,sy,width,height
+        if faded or lit~=previous then
+            local first=faded and 1 or (g.count-math.max(lit,previous)+1)
+            local last=faded and g.count or (g.count-math.min(lit,previous))
+            for i=first,last do
+                local on,off=g.on[i],g.off[i]
+                local visible=i>g.count-lit
+                if on then on.Alpha=visible and a or 0 end
+                if off then off.Alpha=visible and 0 or a end
+            end
+        end
+        if not moved then return end
         -- Module.Rotate reports the negative of Unity's rendered Z angle.
         local radians=math.rad(-angle)
         local cs,sn=math.cos(radians),math.sin(radians)
@@ -77,7 +98,6 @@ do
                 if cell then
                     cell.X,cell.Y=x+dx*cs-dy*sn,y+dx*sn+dy*cs
                     cell.Rotate,cell.ScaleX,cell.ScaleY=angle,sx,sy
-                    cell.Alpha=((k==1)==(i>g.count-lit)) and a or 0
                 end
             end
         end
@@ -85,19 +105,20 @@ do
     function Update()
         if previousUpdate then previousUpdate() end
         local now=Game:Time()
+        values[4],values[5]=nil,nil
         for _,g in ipairs(fills) do
             if g.image and watchers[g.source] then
                 local shown=advance(g,now)
-                if shown and (g.lastShown==nil or math.abs(shown-g.lastShown)>0.0005) then
+                local shear=legacyShearTransforms and legacyShearTransforms[g.name]
+                if shear~=g.shear then
+                    g.shear=shear
+                    g.shearGraph=shear and shear:GetComponent(typeof(CS.UnityEngine.UI.Image))
+                    g.lastShown=nil
+                end
+                if shown and shown~=g.lastShown and (not g.lastShown or shown==0 or shown==1 or math.abs(shown-g.lastShown)>0.0005) then
                     g.lastShown=shown
                     g.image.fillAmount=shown
-                    -- Motion can project a skewed copy of this image.
-                    local shear=legacyShearTransforms and legacyShearTransforms[g.name]
-                    if shear then
-                        local graph=g.shearGraph or shear:GetComponent(typeof(CS.UnityEngine.UI.Image))
-                        g.shearGraph=graph
-                        if graph then graph.fillAmount=shown end
-                    end
+                    if g.shearGraph then g.shearGraph.fillAmount=shown end
                 end
             end
         end
