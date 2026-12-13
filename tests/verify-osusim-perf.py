@@ -79,7 +79,7 @@ engine = r"""
 script = "now=0;Game={Time=function() return now end,ChartInfo=function() return 6 end};CS={}\n"
 if baseline:
     script += inject(read("OsuSim", baseline), engine)
-    script += "old,prevChord=bench,chord;Update=nil;OnHit=nil;OnInput=nil;OnFinish=nil;Init=nil;OnRetry=nil\n"
+    script += "old,prevChord,previousUpdate=bench,chord,Update;Update=nil;OnHit=nil;OnInput=nil;OnFinish=nil;Init=nil;OnRetry=nil\n"
 script += inject(read("OsuSim"), engine)
 script += r"""
 for mode=1,3 do
@@ -95,10 +95,46 @@ for mode=1,3 do
     end
 end
 local writes=chord()
-if prevChord then print("600 mobile hits, property writes before/after",prevChord(),writes) end
+if prevChord then
+    -- Each engine must flush its own HUD. The new global Update delegates
+    -- to a different set of upvalues than the baseline's Update.
+    local current = Update
+    Update = previousUpdate
+    local previous = prevChord()
+    Update = current
+    print("600 mobile hits, property writes before/after",previous,writes)
+end
 assert(writes<4000)
 """
 run(dll, script)
+run(dll, inject(read("OsuSim"), r"""
+    local clock, plays = 0, 0
+    local native = { Alpha=100, X=0, Y=0 }
+    local mods = {}
+    for i=1,6 do
+        mods[i]={Alpha=0, X=0, Y=0, Play=function() plays=plays+1 end}
+    end
+    Game={Time=function() return clock end, ChartInfo=function() return 6 end}
+    Module={Find=function(_,key) if key=='judge-1' then return native end end}
+    active=true; use_osu_judge6=true; use_osu_combo=false; hb.show=false
+    mob.jMods=mods; mob.ready=true; mob.animated[1]=true
+    reset_state();setup_visual_hooks()
+    assert(_kbSixActive and native.X==-5000)
+    for i=1,6 do apply_grade(1,false) end
+    assert(counts[1]==6 and plays==0)
+    Update()
+    assert(plays==1 and mods[1].Alpha==100)
+    clock=310; Update()
+    assert(mods[1].Alpha>0 and mods[1].Alpha<100 and mods[1].Alpha%1==0)
+    apply_grade(3,false);apply_grade(6,false);Update()
+    assert(mods[1].Alpha==0 and mods[3].Alpha==0 and mods[6].Alpha==100)
+    assert(counts[3]==1 and counts[6]==1)
+    apply_grade(1,false); OnRetry(); Update()
+    assert(plays==1 and mods[6].Alpha==0 and native.X==-5000)
+    detach_visual_hooks()
+    assert(not _kbSixActive and native.X==0 and native.Alpha==100)
+    print("six tiers: chord, integer alpha, exclusive rendering, retry and teardown OK")
+"""))
 run(dll, inject(read("OsuSim"), r"""
     -- Unity copies assigned Vector2 values. Mock that behavior explicitly.
     local writes=0

@@ -23,6 +23,7 @@ namespace KeySkin
         readonly double width720;
         readonly double aspect;
         readonly JudgeMode judgeMode;
+        readonly Dictionary<int,OsuAnim[]> judgeSets = new Dictionary<int,OsuAnim[]>();
         readonly bool for4xRuntime;
         readonly double? userLnCutPx;
         internal bool AnyCompensated4xHoldBody;
@@ -195,7 +196,7 @@ namespace KeySkin
         internal sealed class NotePixels
         {
             public byte[] Tap, Head, Tail, Body;
-            public bool Tiled;
+            public bool Tiled, SplitTail;
             public double SourceCut, Height;
         }
 
@@ -234,7 +235,14 @@ namespace KeySkin
 
             bool headExplicitBlank = headAnim.ExplicitMissing || (headSp != null && headSp.IsTransparent);
             bool tailExplicitBlank = tailAnim.ExplicitMissing || (tailSp != null && tailSp.IsTransparent);
-            bool useBakedTailCap = tailExplicitBlank && bodySp != null && bodySp.BakedTailCapPngBytes != null && bodySp.BakedTailCapHeight > 0;
+            // Normalization cuts the shaped tip off the stretchable body.
+            // Restore it when T is blank, absent (implicit head fallback), or
+            // just a lane-colour mask over the original transparent gap.
+            bool hasBodyCap = bodySp?.BakedTailCapPngBytes != null && bodySp.BakedTailCapHeight > 0;
+            bool mask = hasBodyCap && bodySp.PercyTopTransparentPx > 0 && !tailAnim.IsEmpty &&
+                tailAnim.First.IsLaneMask(m.GetColour("Colour" + (i + 1), OsuColor.Black));
+            bool useBakedTailCap = hasBodyCap && (tailExplicitBlank || tailAnim.IsEmpty || mask);
+            if (mask) osu.Warn("面尾贴图与轨道背景同色，已保留面身自带的圆角或异形轮廓。");
 
             double tapH720 = Clamp(refW720 * (tapH / (double)Math.Max(1, tapW)), 2, 360);
             double headH720 = headExplicitBlank ? 0
@@ -303,7 +311,7 @@ namespace KeySkin
                 useTiled = bodyStyle != 0 && !bodySp.NormalizedUltraTall && bodySp.PixelHeight > 4 && !bodySp.IsTransparent;
             }
             return new NotePixels { Tap = finalTap, Head = finalHead, Tail = finalTail, Body = finalBody,
-                Tiled = useTiled, SourceCut = laneSourceCut, Height = capH720 };
+                Tiled = useTiled, SplitTail = useBakedTailCap, SourceCut = laneSourceCut, Height = capH720 };
         }
 
         string BuildKeyScript(OsuManiaSection m, string hitSoundFile, out string coverCandidate)
@@ -434,6 +442,7 @@ namespace KeySkin
             for (int i = 0; i < k; i++)
             {
                 var note = LoadNote(osu, m, columns, i, ref anyAnimatedNoteWarned);
+                if (note.SplitTail) ui.Directive("# KeyBridge-CapJoin: " + (i+1));
                 byte[] finalTap = note.Tap, finalHead = note.Head, finalTail = note.Tail, finalBody = note.Body;
                 bool useTiled = note.Tiled;
                 double laneSourceCut = note.SourceCut, capH720 = note.Height;
@@ -655,42 +664,15 @@ namespace KeySkin
                 "tex=" + file);
         }
 
+        internal static double GradeY(OsuManiaSection m) =>
+            Clamp((m.UpsideDown ? m.ScorePosition : 480 - m.ScorePosition) * OsuSkin.Unit480To720, 40, Height720 - 40);
+
         void EmitJudgements(MuiBuilder ui, OsuManiaSection m)
         {
-            var g300g = osu.ResolveAnimation(m.GetImage("Hit300g"), "mania-hit300g", allowAnim: true);
-            var g300  = osu.ResolveAnimation(m.GetImage("Hit300"),  "mania-hit300",  allowAnim: true);
-            var g200  = osu.ResolveAnimation(m.GetImage("Hit200"),  "mania-hit200",  allowAnim: true);
-            var g100  = osu.ResolveAnimation(m.GetImage("Hit100"),  "mania-hit100",  allowAnim: true);
-            var g50   = osu.ResolveAnimation(m.GetImage("Hit50"),   "mania-hit50",   allowAnim: true);
-            var g0    = osu.ResolveAnimation(m.GetImage("Hit0"),    "mania-hit0",    allowAnim: true);
-
-            // Best mapping follows JudgeMode:
-            // - AutoDerive: preserve Hit300g even if 1x1 transparent (matches pro osu! hidden-300g skins), else Hit300
-            // - Universal: prefer visible judgement (fall back to Hit300 if Hit300g is hidden/transparent)
-            // - Hide300g / UniversalHide300g: force Best transparent so only Cool/Good/Miss display
-            OsuAnim best;
-            if (judgeMode == JudgeMode.Hide300g || judgeMode == JudgeMode.UniversalHide300g)
-                best = new OsuAnim();
-            else if (judgeMode == JudgeMode.Universal)
-                best = !g300g.IsAllTransparent ? g300g : (!g300.IsAllTransparent ? g300 : g300g);
-            else
-                best = (!g300g.IsEmpty || g300g.ExplicitMissing) ? g300g : g300;
-            bool coolUsed200 = !g200.IsEmpty;
-            OsuAnim cool = coolUsed200 ? g200 : (!g100.IsEmpty ? g100 : g300);
-            OsuAnim good = coolUsed200 ? (!g100.IsEmpty ? g100 : g50) : (!g50.IsEmpty ? g50 : g100);
-            OsuAnim miss = g0;
-
-            var grades = new[] { best, cool, good, miss };
-            double judgeY = m.UpsideDown
-                ? Clamp(m.ScorePosition * OsuSkin.Unit480To720, 40, Height720 - 40)
-                : Clamp(Height720 - m.ScorePosition * OsuSkin.Unit480To720, 40, Height720 - 40);
-
-            if (grades.All(g => g.IsEmpty))
-            {
-                ui.Node("judge-1", "type=1", "anchor=4", "pos=" + Pair(width720 * 0.5, judgeY),
-                    "size=200,0", "zindex=40", "frame=ui-play-score/0-3");
-                return;
-            }
+            var all = OsuSim.JudgeSet(osu, m, judgeMode);
+            judgeSets[m.Keys] = all;
+            var grades = new[] { all[0], all[2], all[3], all[5] };
+            double judgeY = GradeY(m);
 
             // Compute shared display bounding box across all visible judgement frames so none stretch or distort
             var visibleFrames = grades.SelectMany(g => g.Frames).Where(f => !f.IsTransparent).ToList();
@@ -729,7 +711,9 @@ namespace KeySkin
                 }
             };
 
-            bool animated = grades.Any(g => g.Frames.Count > 1);
+            // Native osu! MAX has a two-frame highlight. Keep a static four-grade
+            // panel for otherwise static sets so Cool/Good/Miss retain their fade.
+            bool animated = grades.Any(g => g.Frames.Count > 1 && !g.StableDefault);
             if (!animated)
             {
                 var four = grades.Select(g => placeJudge(g.First)).ToList();
@@ -746,7 +730,7 @@ namespace KeySkin
                     "type=3", "anchor=4", "zindex=40",
                     "pos=" + Pair(width720 * 0.5, judgeY),
                     "size=" + Pair(drawW, drawH),
-                    "interval=50"
+                    "interval=" + Math.Max(16, osu.AnimationFramerate > 0 ? 1000 / osu.AnimationFramerate : 50)
                 };
                 for (int i = 0; i < 4; i++)
                 {
@@ -1141,19 +1125,6 @@ namespace KeySkin
 
                     if (wantV)
                     {
-                        byte[][] judge6Pngs = null;
-                        if (osuSim != null && osuSim.HasAnyOutput)
-                        {
-                            var sec = osu.Mania[supportedKeys.Contains(4) ? 4 : supportedKeys[0]];
-                            var gKeys = new[] { "Hit300g", "Hit300", "Hit200", "Hit100", "Hit50", "Hit0" };
-                            var gDefs = new[] { "mania-hit300g", "mania-hit300", "mania-hit200", "mania-hit100", "mania-hit50", "mania-hit0" };
-                            judge6Pngs = new byte[6][];
-                            for (int gi = 0; gi < 6; gi++)
-                            {
-                                var sp = osu.ResolveAnimation(sec.GetImage(gKeys[gi]), gDefs[gi], allowAnim: false).First;
-                                if (sp != null && !sp.IsTransparent) judge6Pngs[gi] = sp.PngBytes;
-                            }
-                        }
                         string vSourceMsz = mszPath;
                         if (want4x && builder.AnyCompensated4xHoldBody)
                         {
@@ -1165,7 +1136,7 @@ namespace KeySkin
                             // Keep V logs compact & avoid echoing internal temp filename
                             if (msg.Contains(".keyskin-osu-")) return;
                             log(msg);
-                        }, compensation, aspect, null, nativeNotes, customTitle: osu.Name, customStem: stem, lnCutPx: lnCutPx, osuSim: osuSim, customJudge6Pngs: judge6Pngs);
+                        }, compensation, aspect, null, nativeNotes, customTitle: osu.Name, customStem: stem, lnCutPx: lnCutPx, osuSim: osuSim, judgeSets: builder.judgeSets, judgeMode: judgeMode);
                         result.Files.AddRange(vRes.Files);
                         result.Failed += vRes.Failed;
                     }

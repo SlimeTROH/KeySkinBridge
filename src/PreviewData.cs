@@ -39,7 +39,9 @@ namespace KeySkin
         public int Keys => Lanes.Length;
         public double DetectedCut;
         public OsuSimOptions Saved;
-        public byte[][] JudgeImages;
+        public JudgeMode GradeMode;
+        public double GradeX = 0.5, GradeY = 0.45, GradeWidth, GradeHeight;
+        public OsuAnim[] SourceGrades;
         public bool Demo;
         public readonly List<double[]> OriginalHud = new List<double[]>();
         readonly Dictionary<string,BitmapSource> sprites = new Dictionary<string,BitmapSource>(StringComparer.OrdinalIgnoreCase);
@@ -79,7 +81,7 @@ namespace KeySkin
             }
         }
 
-        public static PreviewData Load(Job job, double aspect, string stock, int pick = 0)
+        public static PreviewData Load(Job job, double aspect, string stock, int pick = 0, JudgeMode gradeMode = JudgeMode.AutoDerive)
         {
             if (job == null)
                 return new PreviewData(pick > 0 ? pick : 4) { Title = "示例皮肤", Modes = new[]{4,5,6,7,8,9,10}, Demo = true };
@@ -118,7 +120,13 @@ namespace KeySkin
                     result.ReadMania(osu,osu.Mania[k],aspect);
                     // Use the already-open archive and its decoded sprite cache.
                     // Optional grade art must not prevent a note preview.
-                    try { result.JudgeImages = OsuSim.ReadJudges(osu); }
+                    try
+                    {
+                        var section = osu.Mania[k];
+                        result.GradeMode = gradeMode;
+                        result.GradeY = OsuToMalody.GradeY(section) / 720;
+                        result.SourceGrades = OsuSim.JudgeSet(osu,section,gradeMode);
+                    }
                     catch (InvalidDataException) { }
                 }
                 if (!result.Lanes.Any(l => l.Tap != null || l.Head != null || l.Body != null))
@@ -192,7 +200,17 @@ namespace KeySkin
             var skin = new ReverseSkin(ar,entry,aspect,0,for4xRuntime:false,parsed:parsed);
             var data = new PreviewData(skin.Keys) { DetectedCut = skin.SourceLnCutPx };
             var saved = new OsuSimOptions();
-            if (OsuSim.TryReadFromVAsm(parsed,saved,out double cut)) data.Saved = saved;
+            if (OsuSim.TryReadFromVAsm(parsed,saved,out double cut))
+            {
+                data.Saved = saved;
+                data.SourceGrades = OsuSim.SavedGrades(ar,Archive.Dir(entry),parsed);
+            }
+            var judges = parsed.All(3).Where(m => m.I(1) == (int)Usage.Judge).ToArray();
+            if (judges.Length == 1)
+            {
+                data.GradeX = judges[0].M(6).N(4)/100;
+                data.GradeY = judges[0].M(6).N(5)/100;
+            }
             if (cut >= 0) data.DetectedCut = cut;
             skin.FillPreview(data);
             return data;

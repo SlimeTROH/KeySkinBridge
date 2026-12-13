@@ -36,7 +36,7 @@ namespace KeySkin
                 var area = SystemParameters.WorkArea;
                 var window = new Window
                 {
-                    Content = studio.Root, Title = "KeySkinBridge v2.1.3   ·   Key 皮肤转换器",
+                    Content = studio.Root, Title = "KeySkinBridge v2.1.5   ·   Key 皮肤转换器",
                     Background = (Brush)app.Resources["Canvas"], WindowStartupLocation = WindowStartupLocation.CenterScreen,
                     Width = Math.Min(1120,area.Width), Height = Math.Min(782,area.Height),
                     MinWidth = Math.Min(864,area.Width), MinHeight = Math.Min(564,area.Height)

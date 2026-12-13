@@ -87,9 +87,7 @@ namespace KeySkin
             Select("ScoreMode").ItemsSource = new[]{"Score v1 (stable)","Score v2 (stable)","osu!lazer"};
             Select("ScoreMode").SelectedIndex = 0;
             Select("ScoreMode").SelectionChanged += (s,e) => { if (!sync) Update(); };
-            bool isOsuJob = job?.Format == SkinFormat.OsuMania;
-            Select("JudgePreset").ItemsSource = OsuSim.JudgePresets.Select((p, idx) =>
-                idx == 0 && isOsuJob ? "源 osu! 皮肤自带（默认）" : p.Name).ToArray();
+            Select("JudgePreset").ItemsSource = OsuSim.JudgePresets.Select(p => p.Name).ToArray();
             Select("JudgePreset").SelectedIndex = 0;
             Select("JudgePreset").SelectionChanged += (s,e) =>
             {
@@ -186,7 +184,7 @@ namespace KeySkin
             int next = data.Modes[Select("Keys").SelectedIndex];
             Update();
             string error = null;
-            try { data = await Task.Run(() => PreviewData.Load(job,aspect,stock,next)); lastJudgeKey=null; }
+            try { data = await Task.Run(() => PreviewData.Load(job,aspect,stock,next,data.GradeMode)); lastJudgeKey=null; }
             catch (Exception ex) { error = ex.GetBaseException().Message; }
             finally
             {
@@ -382,13 +380,14 @@ namespace KeySkin
             string key = OsuSim.NormalizeJudgePreset(Options.JudgePreset) + "|" + Options.JudgeSourcePath;
             if (key == lastJudgeKey) return;
             lastJudgeKey = key;
-            var pngs = OsuSim.ResolveJudge6Pngs(Options, data.JudgeImages);
+            var grades = OsuSim.ResolveGrades(Options,data.SourceGrades,data.Keys,data.GradeMode);
+            OsuSim.GradeSize(grades[0],Mui.Height*aspect,out data.GradeWidth,out data.GradeHeight);
             var grid = Get<UniformGrid>("JudgePreviewGrid");
             grid.Children.Clear();
             judgePreviewTop = null;
             for (int i = 0; i < 6; i++)
             {
-                var bmp = DecodePng(pngs[i]);
+                var bmp = DecodePng(grades[i].First.PngBytes);
                 if (i == 0) judgePreviewTop = bmp;
                 var cell = new StackPanel { Margin = new Thickness(2, 2, 2, 2), HorizontalAlignment = HorizontalAlignment.Center };
                 var img = new Image

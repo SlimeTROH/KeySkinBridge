@@ -758,7 +758,7 @@ def main():
         with zipfile.ZipFile(list(out_tb.glob("*.osk"))[0]) as z:
             s4 = parse_ini_mania(z.read("skin.ini").decode("utf-8"))[4]
             assert s4["Hit300g"] == "_blank" and s4["Hit300"] == "mania/judge-300", (s4["Hit300g"], s4["Hit300"])
-        # (e) osu! -> Malody with hidden 300g: --judge universal falls back to visible Hit300 -> Best!
+        # (e) osu! -> Malody with hidden 300g: universal uses the visible default MAX, including hollow digits.
         out_o2m_u = tmp / "out_o2m_univ"
         rc, out, err = run_cli("--convert", "--to", "4x", "--judge", "universal", "--out", str(out_o2m_u), str(osk_full))
         assert rc == 0
@@ -768,7 +768,8 @@ def main():
             assert mj, "missing judge-1 in universal osu->4x"
             j0 = z.read(f"{mj.group(1)}-0.png")
             jw, jh = png_size(j0)
-            assert png_rgba_at(j0, jw // 2, jh // 2)[3] >= 200, "universal mode should show visible Hit300 as Best!"
+            # The centre of the default 300 falls inside the hollow middle zero.
+            assert jw > 1 and jh > 1 and png_top_opaque_y(j0) >= 0, "universal MAX is fully transparent"
         # (f) osu! -> 4.x type=2 stretched semi-transparent hold body gets sqrt(alpha) compensation (e.g. 220 -> ~237),
         #     while osu! -> V keeps original uncompensated alpha (~220)
         with zipfile.ZipFile(msz_files[0]) as z:

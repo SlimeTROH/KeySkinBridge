@@ -90,7 +90,7 @@ namespace KeySkin
                 throw new InvalidDataException("当前输入已是 Malody 4.x 皮肤，请选择转为 Malody V 或 osu!mania。");
             return Convert4xToV(input,output,log,compensation,sourceAspectRatio,stockPath,nativeNotes,lnCutPx:lnCutPx,osuSim:osuSim);
         }
-        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,byte[][] customJudge6Pngs=null)
+        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,Dictionary<int,OsuAnim[]> judgeSets=null,JudgeMode judgeMode=JudgeMode.AutoDerive)
         {
             var result=new Result();
             output=Path.GetFullPath(output);
@@ -145,7 +145,7 @@ namespace KeySkin
                                 skin.Title+=" · V";
                                 filename+=" (V)";
                             }
-                            var osuSimAssets=OsuSim.AttachToSkin(skin,osuSim,customJudge6Pngs);
+                            var osuSimAssets=OsuSim.AttachToSkin(skin,osuSim,judgeSets?[k],judgeMode,doc.Warn);
                             if(osuSim!=null && osuSim.HasAnyOutput)
                                 doc.Warn("已启用 Malody V 实时 osu! 模拟（与原 Acc/Score 同步显示 · 自动识别 Turbo 尾判 · 已自动写入游戏内皮肤变量）。");
                             var sounds=SkinAudio.Build(doc,skin);

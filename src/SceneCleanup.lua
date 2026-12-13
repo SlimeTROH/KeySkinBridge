@@ -120,16 +120,15 @@ do
 
     function OnFinish(...) return clean(...) end
     -- V may run one more update between chart completion and the scene change.
-    -- Short incremental steps amortize xLua userdata finalizers. This only
-    -- advances the skin's VM and never forces a managed collection in play.
+    -- The note pool generates transient xLua userdata between updates.
+    -- One incremental step per update keeps finalizers from accumulating
+    -- into an expensive sweep. Never force a full collection during play.
     if update then
-        local gcTick=0
         function Update(...)
             if finished then return end
             update(...)
             if notePool and collectgarbage then
-                gcTick=gcTick+1
-                if gcTick>=16 then gcTick=0; collectgarbage('step',8) end
+                collectgarbage('step',12)
             end
         end
     end

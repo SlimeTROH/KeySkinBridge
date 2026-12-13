@@ -621,7 +621,7 @@ namespace KeySkin
             if (!useUniversalJudges && !hasBest && !hasCool && !hasGood && !hasMiss)
             {
                 useUniversalJudges = true;
-                Warn(k + "K 源皮肤缺少可用判定贴图，已自动改用内置通用 6 档清晰判定图。");
+                Warn(k + "K 源皮肤缺少可用判定贴图，已按默认设置补齐 6 档判定图。");
             }
 
             if (useUniversalJudges)
@@ -1418,6 +1418,29 @@ namespace KeySkin
 
         internal static byte[] RenderUniversalGradePng(string gradeKey)
         {
+            var original = OsuDefaultJudges.Resolve(null, "mania-hit" + gradeKey)?.First;
+            return original?.PngBytes ?? RenderLegacyGrade(gradeKey);
+        }
+
+        internal static bool IsLegacyGrade(byte[] bytes, string gradeKey)
+        {
+            OsuSim.ReadPngSize(bytes,out int w,out int h);
+            if (w != 420 || h != 128) return false;
+            var expected = RenderLegacyGrade(gradeKey);
+            if (bytes.SequenceEqual(expected)) return true;
+            // GDI+ emits different pHYs chunks in the GUI and the CLI. Compare
+            // the re-encoded pixels before migrating any old bridge fallback.
+            try
+            {
+                using (var a = Images.Decode(bytes,gradeKey))
+                using (var b = Images.Decode(expected,gradeKey))
+                    return Images.Encode(a).SequenceEqual(Images.Encode(b));
+            }
+            catch (ArgumentException) { return false; }
+        }
+
+        static byte[] RenderLegacyGrade(string gradeKey)
+        {
             switch (gradeKey)
             {
                 case "300g": return RenderUniversalRainbowJudge2x("300");
@@ -1433,6 +1456,10 @@ namespace KeySkin
         {
             string stem = "mania/judge-" + gradeKey;
             if (oskFiles.ContainsKey(stem + "@2x.png")) return stem;
+            var original = OsuDefaultJudges.Resolve(null, "mania-hit" + gradeKey);
+            if (original == null) Warn(OsuSim.NoDefaultJudge);
+            else if (original.Frames.Count > 1)
+                PutAnim2x(stem, original.Frames.Select(f => f.PngBytes).ToList());
             return PutSprite2x(stem, RenderUniversalGradePng(gradeKey));
         }
 

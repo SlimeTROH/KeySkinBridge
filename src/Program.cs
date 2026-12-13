@@ -10,8 +10,8 @@ using System.Text;
 [assembly:AssemblyTitle("Malody & osu!mania 皮肤双向转换器")]
 [assembly:AssemblyDescription("Malody 4.x ↔ Malody V ↔ osu!mania（直轨） · 支持投机取巧调整")]
 [assembly:AssemblyCompany("SlimeTROH · Gemini · GPT · Anson_98")]
-[assembly:AssemblyVersion("2.1.3.0")]
-[assembly:AssemblyFileVersion("2.1.3.0")]
+[assembly:AssemblyVersion("2.1.5.0")]
+[assembly:AssemblyFileVersion("2.1.5.0")]
 namespace KeySkin
 {
     internal static class Program

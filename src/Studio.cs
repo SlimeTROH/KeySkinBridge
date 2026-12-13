@@ -62,7 +62,7 @@ namespace KeySkin
             Get<ContentControl>("Art").Content = DesktopApp.View<Viewbox>("DropArt.xaml");
             target.ItemsSource = new[]{ "自动匹配", "Malody V   ·   .msp", "Malody 4.x   ·   .msz", "osu!mania   ·   .osk", "Malody 双版本   ·   4.x + V", "同版本调整   ·   V / osu!" };
             aspect.ItemsSource = new[]{ "16:9", "16:10", "4:3", "3:2", "21:9", "5:4", "9:16" };
-            judge.ItemsSource = new[]{ "自动推导", "通用判定", "隐藏彩 300", "通用并隐藏彩 300" };
+            judge.ItemsSource = new[]{ "自动（优先原皮肤）", "通用（osu! 默认）", "隐藏彩 300", "通用并隐藏彩 300" };
             thickness.ItemsSource = new[]{ "自动", "0", "25", "50", "75", "100" };
             ResetSettings();
 
@@ -638,7 +638,8 @@ namespace KeySkin
             string problem = null;
             try
             {
-                var source = await Task.Run(() => PreviewData.Load(item, ratio, stock));
+                var gradeMode = (JudgeMode)judge.SelectedIndex;
+                var source = await Task.Run(() => PreviewData.Load(item, ratio, stock, gradeMode: gradeMode));
                 editor = new LayoutEditor(source, item, ratio, stock, sim, On("Cut"), cut,
                     Visible("Sim"), Visible("Cut"), Target == ConvertTarget.LnCutOnly, CloseEditor);
                 editor.ShowAspect(aspect.Text);

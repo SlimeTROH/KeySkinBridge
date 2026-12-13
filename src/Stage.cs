@@ -233,11 +233,9 @@ namespace KeySkin
                 if (options.ReplaceNativeCombo) Caption(dc,"128","#F4F6FF",50,58,5.2,true);
                 if (options.ShowJudge6 && judgeSample != null && judgeSample.PixelWidth > 0 && judgeSample.PixelHeight > 0)
                 {
-                    double jh = area.Height * 0.068;
-                    double jw = jh * (judgeSample.PixelWidth / (double)judgeSample.PixelHeight);
-                    double maxJw = area.Width * 0.24;
-                    if (jw > maxJw) { jw = maxJw; jh = jw * (judgeSample.PixelHeight / (double)judgeSample.PixelWidth); }
-                    var jp = ScreenPoint(0.5, 0.45);
+                    double jh = area.Height * source.GradeHeight / 100;
+                    double jw = area.Width * source.GradeWidth / 100;
+                    var jp = ScreenPoint(source.GradeX, source.GradeY);
                     dc.DrawImage(judgeSample, new Rect(jp.X - jw / 2, jp.Y - jh / 2, jw, jh));
                 }
                 for(int i=0;i<4;i++)

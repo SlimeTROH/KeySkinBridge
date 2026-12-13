@@ -63,6 +63,7 @@ namespace KeySkin
         public readonly string Entry;
         public string Creator = "";
         public double DeclaredLnCutPx;
+        public readonly HashSet<int> SplitTailLanes = new HashSet<int>();
         public string NoteSourceMui;
         public int Angle = 30;
         public bool ThreeD;
@@ -118,6 +119,10 @@ namespace KeySkin
                     var lnCut = Regex.Match(line, @"^#\s*KeyBridge-LnCut\s*:\s*([0-9]+(?:\.[0-9]+)?)$", RegexOptions.IgnoreCase);
                     if (lnCut.Success && double.TryParse(lnCut.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double cutVal))
                         DeclaredLnCutPx = Math.Max(0, Math.Min(300, cutVal));
+                    const string capJoin = "# KeyBridge-CapJoin: ";
+                    if (line.StartsWith(capJoin, StringComparison.Ordinal) &&
+                        int.TryParse(line.Substring(capJoin.Length), out int lane) && lane>0 && lane<=10)
+                        SplitTailLanes.Add(lane);
                     continue;
                 }
                 if (line.StartsWith("@"))

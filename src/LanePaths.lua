@@ -17,7 +17,7 @@ do
     local layer,viewType,flags,fields,holdSpeed,holdRel
     local rayBase,rayFar,zero,tmpV2,tmpV3,world,viewMatrix,projectionMatrix
     local lastWidth,lastHeight,viewport,camTick,camWarmup
-    local poolRevision,poolSize,layoutRevision
+    local poolRevision,poolSize,layoutRevision,pixelScale
     local axes={}
     local taper=false
     for _,path in ipairs(paths) do
@@ -399,6 +399,11 @@ do
         end
         local tail=hasTail and sourceCap(path,visFt,hold and path[12] or nil,item.last) or head
         if hasTail then
+            -- The dome and strip share one edge. Align that edge to a pixel
+            -- boundary to avoid blending the translucent joint twice.
+            if path.capJoin and pixelScale and not cutHidden then
+                tail[2]=math.floor(tail[2]*pixelScale+.5)/pixelScale
+            end
             if cutHidden then
                 tail[3],tail[4],tail[5]=0,0,0
             else
@@ -566,6 +571,7 @@ do
         -- on a real transform, viewport or projection change only.
         -- Throttle Matrix4x4 reads after warmup to avoid 3x64B C# boxing per frame.
         local width,height=viewport.width,viewport.height
+        pixelScale=height and height>0 and height/sourceHeight or nil
         if world and viewMatrix and projectionMatrix and lastWidth==width and lastHeight==height then
             if camWarmup>=30 then
                 camTick=camTick+1

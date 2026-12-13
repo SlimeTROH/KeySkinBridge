@@ -161,6 +161,9 @@ namespace KeySkin
         }
         internal static byte[] Encode(Bitmap bmp)
         {
+            // GDI+ inherits the process DPI (WPF can differ from the CLI).
+            // The skin format uses pixel units, independent of desktop scaling.
+            bmp.SetResolution(96,96);
             using(var stream=new MemoryStream()) { bmp.Save(stream,ImageFormat.Png); return stream.ToArray(); }
         }
         Picture Crop(Frame frame,string name)

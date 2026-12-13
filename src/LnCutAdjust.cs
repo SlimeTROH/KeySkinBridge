@@ -63,7 +63,7 @@ namespace KeySkin
             switch (format)
             {
                 case SkinFormat.OsuMania: return AdjustOsu(input, output, log, cut);
-                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, !targetCutPx.HasValue && osuSim?.HasAnyOutput == true ? (double?)null : cut, osuSim);
+                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, !targetCutPx.HasValue && osuSim?.HasAnyOutput == true ? (double?)null : cut, osuSim, aspect);
                 default:
                     throw new InvalidDataException("Malody 4.x（4.3.7）引擎底层不支持无副作用的固定像素面尾缩短（裁剪拉伸会导致半空出现与变形，固定面尾黑遮罩会在高密短面条下遮挡面头与下方音符）；同版本投机取巧调整仅支持 osu!mania（.osk）与 Malody V（.msp）。如需在 Malody 中使用投机取巧，请选择「转为 Malody V」。");
             }
@@ -530,7 +530,7 @@ namespace KeySkin
         // =========================================================================
         // 2. Malody V -> Malody V (.msp)
         // =========================================================================
-        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double? requestedCut, OsuSimOptions osuSim = null)
+        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double? requestedCut, OsuSimOptions osuSim, double aspect)
         {
             string sourcePath = ResolveSourcePath(input);
             string outDir = Path.GetFullPath(output);
@@ -590,6 +590,13 @@ namespace KeySkin
 
                 string finalScriptRel = !string.IsNullOrEmpty(existingScriptRel) ? existingScriptRel : Skin.ScriptName;
                 string baseLua = osuSimOn ? StripBlock(existingLua, OsuSim.LuaMarkerBegin, OsuSim.LuaMarkerEnd) : existingLua;
+                if (osuSimOn)
+                {
+                    baseLua = UpdateBridgeCleanup(baseLua);
+                    string upgraded = BridgeRendererUpgrade.Upgrade(baseLua,keys);
+                    if (upgraded != baseLua) log("     · 已更新旧版转换器的直轨绘制脚本，保留原轨道参数和素材。");
+                    baseLua = upgraded;
+                }
                 string finalLua;
                 bool enableScript = targetCut > 0.5 || osuSimOn || !string.IsNullOrEmpty(existingScriptRel);
 
@@ -601,7 +608,7 @@ namespace KeySkin
                 }
                 else if (targetCut > 0.5 || osuSimOn)
                 {
-                    // Include UnityListeners + LnCutStandalone when targetCut>0 or osuSimOn (provides cameraListener for 6-tier judge swap & live in-game LN cut var!)
+                    // Keep the shared scene lifecycle and in-game LN cut variable.
                     string cleanOrig = StripBlock(baseLua, StandaloneMarkerBegin, StandaloneMarkerEnd).TrimEnd();
                     string block = BuildStandaloneVLua(targetCut);
                     finalLua = cleanOrig.Length > 0 ? (cleanOrig + "\n\n" + block) : block;
@@ -615,24 +622,25 @@ namespace KeySkin
                 Dictionary<string, byte[]> extraAssets = null;
                 if (osuSimOn)
                 {
-                    extraAssets = OsuSim.BuildJudge6Assets(osuSim);
-                    var judgeFiles = new[] { "kb_osu_j1.png", "kb_osu_j2.png", "kb_osu_j3.png", "kb_osu_j4.png", "kb_osu_j5.png", "kb_osu_j6.png" };
-                    var judgeSizes = new int[6, 2];
-                    for (int ji = 0; ji < 6; ji++)
+                    var panels = skin.All(3).Where(m => m.I(1) == (int)Usage.Judge).ToList();
+                    var names = panels.Select(m => m.M(3).S(3)).ToList();
+                    var anchor = panels.Count == 1 ? panels[0].M(6) : null;
+                    var savedGrades = hasSim && !osuSim.HasExplicitJudgeOverride
+                        ? OsuSim.SavedGrades(archive,rootDir,skin) : null;
+                    var grades = OsuSim.ResolveGrades(osuSim,savedGrades,keys,JudgeMode.AutoDerive,log);
+                    extraAssets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                    extraMods = OsuSim.BuildModules(osuSim,targetCut,grades,extraAssets,Mui.Height*aspect,
+                        anchor?.N(4) ?? 50,anchor?.N(5) ?? 45);
+                    bool needsFallback = panels.Count == 0 && !skin.Ints(2).Contains(8) && osuSim.Enabled;
+                    if (needsFallback)
                     {
-                        string jf = judgeFiles[ji];
-                        byte[] jbytes = null;
-                        if (hasSim && !osuSim.HasExplicitJudgeOverride && archive.HasOwn(Archive.Resolve(rootDir, jf)))
-                        {
-                            try { jbytes = archive.Read(Archive.Resolve(rootDir, jf), 8 << 20); } catch { }
-                            extraAssets.Remove(jf);
-                        }
-                        if (jbytes == null && extraAssets.TryGetValue(jf, out var fb)) jbytes = fb;
-                        OsuSim.ReadPngSize(jbytes, out judgeSizes[ji, 0], out judgeSizes[ji, 1]);
+                        extraMods.Add(OsuSim.FallbackJudge(grades,Mui.Height*aspect));
+                        names.Add("kb_native_judge");
                     }
-                    OsuSim.AddHitBarFallbackAssets(extraAssets, osuSim);
-                    extraMods = OsuSim.BuildModules(osuSim, targetCut, judgeFiles, judgeSizes);
-                    string simBlock = OsuSim.BuildLuaBlock();
+                    int simStart = existingLua.IndexOf(OsuSim.LuaMarkerBegin,StringComparison.Ordinal);
+                    bool priorFallback = simStart >= 0 && names.Contains("kb_native_judge") &&
+                        existingLua.IndexOf("name='kb_native_judge'",simStart,StringComparison.Ordinal) >= 0;
+                    string simBlock = OsuSim.BuildLuaBlock(names,extraMods,needsFallback || priorFallback);
                     // Insert OsuSim BEFORE SceneCleanup (or StandaloneBlock which ends with SceneCleanup)
                     // so SceneCleanup always wraps OsuSim's OnFinish and unsubscribes Camera.onPreCull on exit!
                     const string cleanupAnchor = "-- Ordinary Key skips the skin OnFinish binding.";
@@ -728,6 +736,31 @@ namespace KeySkin
             }
         }
 
+        // Only replace the two exact Lua loops emitted by older KeyBridge.
+        // The input may also contain an unrelated script with its own GC policy.
+        static string UpdateBridgeCleanup(string script)
+        {
+            const string marker = "-- Ordinary Key skips the skin OnFinish binding.";
+            int start = script.LastIndexOf(marker, StringComparison.Ordinal);
+            if (start < 0) return script;
+            string tail = script.Substring(start);
+            string nl = tail.Contains("\r\n") ? "\r\n" : "\n";
+            string prefix = "                gcTick=gcTick+1" + nl + "                ";
+            string[] old = {
+                "if gcTick>=8 then gcTick=0; collectgarbage('step',16) end",
+                "if gcTick>=16 then gcTick=0; collectgarbage('step',8) end"
+            };
+            foreach (string step in old)
+            {
+                string body = prefix + step;
+                int i = tail.IndexOf(body, StringComparison.Ordinal);
+                if (i < 0) continue;
+                return script.Substring(0,start+i) + "                collectgarbage('step',12)" +
+                    tail.Substring(i+body.Length);
+            }
+            return script;
+        }
+
         static string BuildStandaloneVLua(double cutPx)
         {
             var sb = new StringBuilder();
@@ -799,6 +832,10 @@ namespace KeySkin
                 if (!patchedMeta) throw new InvalidDataException("info.asm 缺少 SkinMeta (field 1)。");
                 if (extraModules != null && extraModules.Count > 0)
                 {
+                    var skin = new VMsg(asmBytes);
+                    if (!skin.Ints(2).Contains(8) && (extraModules.Any(m => m.Usage == Usage.Judge) ||
+                        skin.All(3).Any(m => m.I(1) == (int)Usage.Judge)))
+                        WriteBlob(ms, 2, new byte[]{ 8 });
                     int order = existingModules + 50;
                     int idBase = 1765000000;
                     for (int i = 0; i < extraModules.Count; i++)

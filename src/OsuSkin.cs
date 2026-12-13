@@ -74,11 +74,55 @@ namespace KeySkin
         public byte[] BakedTailCapPngBytes;
         public int BakedTailCapHeight;
         public byte[] TiledTopBodyPngBytes;
+
+        // Some Percy skins cover the normal tail with a solid rectangle in
+        // the lane colour. Only classify fully covered, single-colour images.
+        // A dark outline, a transparent cutout or any artwork must survive.
+        OsuColor? solidTail;
+        public bool IsLaneMask(OsuColor lane)
+        {
+            if (lane.A != 255 || IsTransparent) return false;
+            if (!solidTail.HasValue)
+            {
+                using (var input = new MemoryStream(PngBytes, false))
+                using (var bmp = new Bitmap(input))
+                    solidTail = SolidRectangle(bmp);
+            }
+            var c = solidTail.Value;
+            return c.HasValue && c.R == lane.R && c.G == lane.G && c.B == lane.B;
+        }
+
+        static OsuColor SolidRectangle(Bitmap bmp)
+        {
+            var data = bmp.LockBits(new Rectangle(0,0,bmp.Width,bmp.Height),
+                ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var row = new byte[bmp.Width*4];
+                var c = default(OsuColor);
+                for (int y=0; y<bmp.Height; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0,y*data.Stride),row,0,row.Length);
+                    if (y==0) c = new OsuColor(row[2],row[1],row[0]);
+                    // Permit a uniformly antialiased outer edge, not interior
+                    // alpha artwork (black silhouettes can be real tails).
+                    bool edgeRow = y==0 || y==bmp.Height-1;
+                    for (int p=0; p<row.Length; p+=4)
+                        if (row[p+3]==0 || (!edgeRow && p>0 && p+4<row.Length && row[p+3]!=255) ||
+                            row[p]!=c.B || row[p+1]!=c.G || row[p+2]!=c.R)
+                            return default;
+                }
+                return c;
+            }
+            finally { bmp.UnlockBits(data); }
+        }
     }
 
     internal sealed class OsuAnim
     {
         public bool HasMoreFrames;
+        public int JudgeFps;
+        public bool StableDefault, CompactJudge;
         public readonly List<OsuSprite> Frames = new List<OsuSprite>();
         public bool ExplicitMissing;
         public bool IsEmpty => Frames.Count == 0;
@@ -208,6 +252,59 @@ namespace KeySkin
         public int ComboOverlap;
         public bool HasSkinIni;
         public string RootDir => root;
+        internal string SourcePath => archive.Filename;
+        string judgeDirectory;
+
+        // Hit300 etc. belong to a [Mania] section. osu!standard's hit300
+        // and hit300g are unrelated, including in mixed-mode skins.
+        internal OsuAnim JudgeAnimation(OsuManiaSection section, string grade)
+        {
+            string custom = section?.GetImage("Hit" + grade);
+            string name = "mania-hit" + grade;
+            var anim = ResolveAnimation(custom, name);
+            anim.JudgeFps = AnimationFramerate;
+            if (!anim.IsEmpty) return anim;
+            if (!string.IsNullOrWhiteSpace(custom))
+            {
+                var stem = Path.GetFileName(NormalizeLookupBase(custom) ?? "");
+                if (Regex.IsMatch(stem, @"^_?(?:blank|empty|none|transparent|invisible|hide|null)$", RegexOptions.IgnoreCase))
+                {
+                    anim.Frames.Add(new OsuSprite { PngBytes=MakeTransparentPng(), IsTransparent=true,
+                        PixelWidth=1, PixelHeight=1, ScaleAdjust=1, SourcePath=custom });
+                    return anim;
+                }
+                anim = ResolveAnimation(null, name);
+                anim.JudgeFps = AnimationFramerate;
+                Warn("找不到判定图 " + custom + "，尝试使用 " + name + "。");
+                if (!anim.IsEmpty) return anim;
+            }
+            // Only infer a folder if the root contains no grades and exactly
+            // one directory contains a complete set. Never mix alternate sets.
+            if (judgeDirectory == null)
+            {
+                var folders = fileIndex.Keys.Where(k => Regex.IsMatch(k,
+                    @"(?:^|/)mania-hit(300g|300|200|100|50|0)(-0)?(@2x)?\.(png|jpe?g)$",RegexOptions.IgnoreCase))
+                    .GroupBy(Archive.Dir,StringComparer.OrdinalIgnoreCase).ToList();
+                judgeDirectory = "";
+                if (!folders.Any(g => g.Key.Length == 0))
+                {
+                    var sets = folders.Where(g => g.Select(k => Regex.Match(Path.GetFileName(k),
+                        @"^mania-hit(300g|300|200|100|50|0)",RegexOptions.IgnoreCase).Groups[1].Value)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).Count()==6).ToArray();
+                    if (sets.Length == 1)
+                    {
+                        judgeDirectory=sets[0].Key+"/";
+                        Warn("从 " + judgeDirectory + " 读取唯一完整的 mania 判定图组。");
+                    }
+                }
+            }
+            if (judgeDirectory.Length > 0)
+            {
+                anim = ResolveAnimation(null, judgeDirectory + name);
+                anim.JudgeFps = AnimationFramerate;
+            }
+            return anim;
+        }
 
         public void Warn(string msg)
         {

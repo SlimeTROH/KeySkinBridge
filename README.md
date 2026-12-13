@@ -2,7 +2,7 @@
 
 **[下载最新版 Windows 单文件 EXE](https://github.com/SlimeTROH/KeySkinBridge/releases/latest/download/MalodyKeyBridge.exe)** · [完整压缩包和更新说明](https://github.com/SlimeTROH/KeySkinBridge/releases/latest)
 
-> **Version**: `2.1.3`<br>
+> **Version**: `2.1.5`<br>
 > **Authors**: **SlimeTROH · Gemini · GPT**  
 > **Osu 模拟脚本提供**: **Anson_98**
 
@@ -43,7 +43,8 @@
   - 支持可拖动、可缩放（`40%–250%`）的屏幕中央下方实时打击偏移判定条（含衰减打击刻度与移动平均指示标）；**可脱离 osu! 计分独立开启**，未开 osu! 计分时自动切换为 Malody 原生 3 档判定颜色区间（`BEST / COOL / GOOD`，自动适配判定 A–E 与倍速）。
   - 右侧实时显示当前模式（如 `OD8.0 Lazer · 尾判关`）及 `彩300 / 300 / 200 / 100 / 50 / MISS` 实时计数与彩黄比（`MA`）。
   - 单开关二选一 **Osu 连击原位替换原连击**（隐藏原连击，防长条按住狂涨连击）。
-  - 可选 **6 档判定贴图**，内置 osu!mania 风格浮现弹跳、MISS 重击下坠与平滑淡出动画。
+  - **六档判定**和四档判定互斥。自动模式按键数读取原皮肤的判定贴图、动画和隐藏设置，缺少的档位用本机 osu!stable 默认图补齐。想让隐藏的彩 300 恢复显示，可选「通用（osu! 默认）」。
+  - 便携版 osu! 可设置环境变量 KEYBRIDGE_OSU_DIR 指向安装目录。转换器仅将 osu!gameplay.dll 作为数据文件读取。未找到可用素材时使用内置备用图。转换出的皮肤可独立使用。
   - 自然结束后可显示成绩卡，在「计分选项」中可关闭。
   - 所有选项自动写入 Malody V 游戏内 **「`// 皮肤变量`」**，进游戏随时开关与调参。
 
@@ -120,6 +121,8 @@ KeySkinBridge/
 
 ## 技术文档与发布记录
 
+- [2.1.5 圆头、判定与卡顿修复](docs/release-2.1.5.md)
+- [2.1.4 皮肤判定与帧耗时探针](docs/judgment-and-frame-probe.md)
 - [2.1.3 性能审查、测试结果与升级方式](docs/release-2.1.3.md)
 - [2.1.2](docs/release-2.1.2.md) · [2.1.1](docs/release-2.1.1.md)
 

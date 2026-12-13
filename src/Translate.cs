@@ -236,6 +236,8 @@ namespace KeySkin
                 string values=string.Join(",",points.Concat(tapSize).Select(Num));
                 if(separateCaps)
                     values+=",{"+string.Join(",",headSize.Select(Num))+"},{"+string.Join(",",tailSize.Select(Num))+"}";
+                if (doc.SplitTailLanes.Contains(lane) && !doc.ThreeD && type==2 && x==farX)
+                    values+=",capJoin=true";
                 paths.Add("{"+values+"}");
                 customPaths.Add(lane);
             }

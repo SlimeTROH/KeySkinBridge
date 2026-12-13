@@ -24,7 +24,7 @@ do
             if player then players[lane]={player,row[2]} end
         end
         local function change(grade)
-            if grade<1 or grade>4 then return end
+            if _kbSixActive or grade<1 or grade>4 then return end
             local entry=players[0]
             if not entry then
                 local lane=watcher.Carrier and watcher.Carrier.syf

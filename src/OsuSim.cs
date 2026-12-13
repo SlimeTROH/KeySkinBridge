@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace KeySkin
 {
@@ -27,15 +28,15 @@ namespace KeySkin
         public OsuScoreMode ScoreMode = OsuScoreMode.ScoreV1;
         public bool ShowRatio = true;
         public bool ShowJudgeCounts = true;
-        public bool ShowJudge6 = false; // false = keep native 4-tier judge; true = swap native judge sprite to 6-tier osu! sprite while preserving 100% of original animation!
+        public bool ShowJudge6 = false; // Switch between the four native grades and six independent osu! grades.
         public bool ReplaceNativeCombo = true; // true = hide native Malody combo and show osu! combo in-place; false = keep native Malody combo untouched
         public bool ShowResultCard = true; // true = show floating osu!mania result card on natural song finish (click to close / auto-clear)
         public bool ShowHitBar = false; // true = show centered osu!-style real-time Hit Error Bar (standalone uses Malody Judge A-E; with OsuSim uses osu! OD)
         public string JudgePreset = "default"; // Built-in 6-tier judge icon preset: default | otya | laba | plumbum | cowson | genshin
-        // Snapshot the six imported images with the settings. A multi-K batch and
+        // Snapshot the animations per key count. A multi-K batch and
         // its preview share these immutable PNGs, never a file handle or a global path cache.
         public string JudgeSourcePath { get; private set; } = "";
-        internal byte[][] JudgeSource { get; private set; }
+        internal Dictionary<int,OsuAnim[]> JudgeSource { get; private set; }
         internal string JudgeSourceLabel { get; private set; }
         public void ClearJudge()
         {
@@ -140,7 +141,6 @@ namespace KeySkin
         public const string LuaMarkerEnd   = "-- [KeyBridge-OsuSim-End]";
 
         static readonly string[] GradeKeys = { "300g", "300", "200", "100", "50", "0" };
-        static readonly string[] OsuIniGradeKeys = { "Hit300g", "Hit300", "Hit200", "Hit100", "Hit50", "Hit0" };
         static readonly string[] OsuDefGradeNames = { "mania-hit300g", "mania-hit300", "mania-hit200", "mania-hit100", "mania-hit50", "mania-hit0" };
         internal static readonly string[] JudgeCntLabels = { "彩300", "300", "200", "100", "50", "MISS" };
         internal static readonly string[] JudgeCntColors = { "#84F5FF", "#FFD966", "#66D9FF", "#7CFF9B", "#D696FF", "#FF7070" };
@@ -153,7 +153,7 @@ namespace KeySkin
 
         internal static readonly JudgePresetInfo[] JudgePresets = new[]
         {
-            new JudgePresetInfo("default", "内置默认 (数字 300 / 200)"),
+            new JudgePresetInfo("default", "自动 · 缺图用 osu! 默认"),
             new JudgePresetInfo("otya",    "霓虹虹光 (PERFECT)"),
             new JudgePresetInfo("laba",    "街机霓虹 (FLAWLESS!!)"),
             new JudgePresetInfo("plumbum", "经典 O2Jam (KOOL)"),
@@ -221,9 +221,9 @@ namespace KeySkin
             }
         }
 
-        public static bool TryExtractJudge6FromOsuSkin(string path, out byte[][] pngs, out string skinName, out int foundCount, out string error)
+        public static bool TryExtractJudge6FromOsuSkin(string path, out Dictionary<int,OsuAnim[]> pngs, out string skinName, out int foundCount, out string error)
         {
-            pngs = new byte[6][];
+            pngs = new Dictionary<int,OsuAnim[]>();
             skinName = "";
             foundCount = 0;
             error = null;
@@ -245,8 +245,10 @@ namespace KeySkin
                 {
                     var osu = new OsuSkin(archive, fallbackName);
                     skinName = string.IsNullOrWhiteSpace(osu.Name) ? fallbackName : osu.Name;
-                    pngs = ReadJudges(osu);
-                    foundCount = pngs.Count(p => p != null);
+                    foreach (var section in osu.Mania.Values)
+                        pngs[section.Keys] = ReadSource(osu, section);
+                    if (pngs.Count == 0) pngs[0] = ReadSource(osu, null);
+                    foundCount = pngs.Values.Max(set => set.Count(a => !a.IsEmpty));
                 }
                 if (foundCount == 0)
                 {
@@ -262,40 +264,73 @@ namespace KeySkin
             }
         }
 
-        internal static byte[][] ReadJudges(OsuSkin osu)
+        internal const string NoDefaultJudge = "没有找到可读取的 osu!stable 默认判定图，缺图档位使用内置备用图。可通过 KEYBRIDGE_OSU_DIR 指定 osu! 目录。";
+
+        static OsuAnim[] ReadSource(OsuSkin osu, OsuManiaSection section) =>
+            GradeKeys.Select(grade => osu.JudgeAnimation(section, grade)).ToArray();
+
+        static OsuAnim SingleJudge(byte[] png, bool blank = false)
         {
-            var images = new byte[6][];
-            if (!osu.Mania.TryGetValue(4, out var sec)) sec = osu.Mania.Values.FirstOrDefault();
-            for (int i = 0; i < images.Length; i++)
-            {
-                var path = sec?.GetImage(OsuIniGradeKeys[i]);
-                var sp = osu.ResolveAnimation(path, OsuDefGradeNames[i], allowAnim:false).First;
-                if ((sp == null || sp.IsTransparent) && !string.IsNullOrEmpty(path))
-                    sp = osu.ResolveAnimation(null, OsuDefGradeNames[i], allowAnim:false).First;
-                if (sp != null && !sp.IsTransparent && sp.PngBytes?.Length > 0) images[i] = sp.PngBytes;
-            }
-            return images;
+            ReadPngSize(png, out var w, out var h);
+            var a = new OsuAnim { CompactJudge = !blank };
+            a.Frames.Add(new OsuSprite { PngBytes=png, PixelWidth=w, PixelHeight=h,
+                ScaleAdjust=2, IsTransparent=blank });
+            return a;
         }
 
-        public static byte[][] ResolveJudge6Pngs(OsuSimOptions opts, byte[][] sourceSkinPngs = null)
+        internal static OsuAnim[] JudgeSet(OsuSkin osu, OsuManiaSection section, JudgeMode mode)
         {
-            byte[][] chosen = opts?.JudgeSource;
-            byte[][] presetPngs = null;
-            bool explicitPreset = opts != null && !string.IsNullOrEmpty(opts.JudgePreset) &&
-                !opts.JudgePreset.Equals("default", StringComparison.OrdinalIgnoreCase);
-
-            var result = new byte[6][];
-            for (int i = 0; i < 6; i++)
+            bool universal = mode == JudgeMode.Universal || mode == JudgeMode.UniversalHide300g;
+            var grades = universal ? new OsuAnim[6] : ReadSource(osu, section);
+            for (int i = 0; i < grades.Length; i++)
             {
-                byte[] b = (chosen != null && i < chosen.Length) ? chosen[i] : null;
-                if ((b == null || b.Length == 0) && !explicitPreset && sourceSkinPngs != null && i < sourceSkinPngs.Length)
-                    b = sourceSkinPngs[i];
-                if (b == null || b.Length == 0)
+                if (i == 0 && (mode == JudgeMode.Hide300g || mode == JudgeMode.UniversalHide300g))
                 {
-                    if (presetPngs == null) presetPngs = LoadPresetJudge6Pngs(opts?.JudgePreset);
-                    b = presetPngs[i];
+                    grades[i] = SingleJudge(OsuSkin.MakeTransparentPng(), true);
+                    continue;
                 }
-                result[i] = b;
+                // Authored transparent frames are meaningful. Only replace genuinely missing grades.
+                if (grades[i] != null && !grades[i].IsEmpty) continue;
+                grades[i] = OsuDefaultJudges.Resolve(osu.SourcePath, OsuDefGradeNames[i]);
+                if (grades[i] == null)
+                {
+                    osu.Warn(NoDefaultJudge);
+                    grades[i] = SingleJudge(LoadPresetJudge6Pngs("default")[i]);
+                }
+                else if (!universal) osu.Warn("已使用本机 osu!stable 原版判定图补齐缺少的档位。");
+            }
+            return grades;
+        }
+
+        static OsuAnim[] Imported(OsuSimOptions opts, int keys)
+        {
+            var sets = opts?.JudgeSource;
+            if (sets == null || sets.Count == 0) return null;
+            if (sets.TryGetValue(keys, out var exact)) return exact;
+            return sets.TryGetValue(4, out var four) ? four : sets.OrderBy(p => p.Key).First().Value;
+        }
+
+        // Both the preview and the converter resolve the same immutable animation,
+        // including its original 1x/2x scale and the author's frame rate.
+        internal static OsuAnim[] ResolveGrades(OsuSimOptions opts, OsuAnim[] source, int keys,
+            JudgeMode mode, Action<string> warn = null)
+        {
+            var chosen = Imported(opts, keys);
+            string preset = NormalizeJudgePreset(opts?.JudgePreset);
+            var result = new OsuAnim[6];
+            bool warned = false;
+            for (int i = 0; i < result.Length; i++)
+            {
+                if (i == 0 && (mode == JudgeMode.Hide300g || mode == JudgeMode.UniversalHide300g))
+                    result[i] = SingleJudge(OsuSkin.MakeTransparentPng(), true);
+                else if (chosen?[i]?.First != null) result[i] = chosen[i];
+                else if (preset != "default") result[i] = SingleJudge(LoadPresetJudge6Pngs(preset)[i]);
+                else if (source?[i]?.First != null) result[i] = source[i];
+                else result[i] = OsuDefaultJudges.Resolve(null, OsuDefGradeNames[i]);
+                if (result[i] != null) continue;
+                if (!warned) warn?.Invoke(NoDefaultJudge);
+                warned = true;
+                result[i] = SingleJudge(LoadPresetJudge6Pngs("default")[i]);
             }
             return result;
         }
@@ -326,15 +361,6 @@ namespace KeySkin
                 int pw = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
                 int ph = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
                 if (pw > 0 && ph > 0) { w = pw; h = ph; }
-            }
-        }
-
-        static byte[] EncodePng(Bitmap bmp)
-        {
-            using (var ms = new MemoryStream())
-            {
-                bmp.Save(ms, ImageFormat.Png);
-                return ms.ToArray();
             }
         }
 
@@ -389,7 +415,7 @@ namespace KeySkin
                 using (var brC = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
                     g.FillRectangle(brC, cx - 1.1f, 4f, 2.2f, 24f);
 
-                return EncodePng(bmp);
+                return Images.Encode(bmp);
             }
         }
 
@@ -403,7 +429,7 @@ namespace KeySkin
                     g.FillRectangle(brGlow, 1, 1, 4, 20);
                 using (var brCore = new SolidBrush(Color.FromArgb(255, 224, 252, 255)))
                     g.FillRectangle(brCore, 2, 1, 2, 20);
-                return EncodePng(bmp);
+                return Images.Encode(bmp);
             }
         }
 
@@ -419,7 +445,7 @@ namespace KeySkin
                     g.FillPolygon(br, pts);
                 using (var pen = new Pen(Color.FromArgb(180, 10, 20, 32), 1.2f))
                     g.DrawPolygon(pen, pts);
-                return EncodePng(bmp);
+                return Images.Encode(bmp);
             }
         }
 
@@ -474,15 +500,12 @@ namespace KeySkin
             };
         }
 
-        static Module MakeHiddenSpriteHolder(string name, string fileName, int z, int pngW = 210, int pngH = 64)
+        internal static void GradeSize(OsuAnim grade, double width, out double w, out double h)
         {
-            // Dedicated aspect-preserving 6-tier judge node (Alpha=0 at start):
-            // Driven directly on PC, Android & iOS via SkinModuleBase.X/Y/ScaleX/ScaleY/Alpha (zero native-judge hijacking,
-            // zero padded-RectTransform bloat, zero Camera.onPreCull overhead!).
-            double hPct = 6.8;
-            double aspect = (pngW > 0 && pngH > 0) ? (pngW / (double)pngH) : (210.0 / 64.0);
-            double wPct = Clamp(hPct * aspect * (9.0 / 16.0), 3.5, 28.0);
-            return MakeImageNode(name, fileName, 50.0, 50.0, wPct, hPct, z, alpha: 0);
+            var sprite = grade.First;
+            h = grade.CompactJudge ? 6.8 : sprite.DisplayHeight * 100 / 768;
+            w = h * (sprite.DisplayWidth / sprite.DisplayHeight) * (Mui.Height / width);
+            if (grade.CompactJudge && w > 28) { h *= 28 / w; w = 28; }
         }
 
         static Module MakeStringVar(string name, string value, int z)
@@ -517,22 +540,10 @@ namespace KeySkin
             };
         }
 
-        public static Dictionary<string, byte[]> BuildDefaultJudge6Assets()
+        internal static List<Module> BuildModules(OsuSimOptions opts, double lnCutPx,
+            OsuAnim[] grades, Dictionary<string,byte[]> assets, double width, double x, double y)
         {
-            return BuildJudge6Assets(null, null);
-        }
-
-        public static Dictionary<string, byte[]> BuildJudge6Assets(OsuSimOptions opts, byte[][] sourceSkinPngs = null)
-        {
-            var dict = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-            var pngs = ResolveJudge6Pngs(opts, sourceSkinPngs);
-            for (int i = 0; i < 6; i++)
-                dict["kb_osu_j" + (i + 1) + ".png"] = pngs[i];
-            return dict;
-        }
-
-        public static List<Module> BuildModules(OsuSimOptions opts, double lnCutPx, string[] judge6Files = null, int[,] judge6Sizes = null)
-        {
+            AddHitBarFallbackAssets(assets, opts);
             var list = new List<Module>(56);
             list.Add(MakeTextNode(NodeScore, "OSU 00000000", "#FFD966", opts.ScoreX, opts.ScoreY, opts.ScoreFontSize, 950));
             list.Add(MakeTextNode(NodeAcc,   "OSU 100.00%",  "#7CE8FF", opts.AccX,   opts.AccY,   opts.AccFontSize,   951));
@@ -571,15 +582,24 @@ namespace KeySkin
                 list.Add(MakeImageNode("kb_hb_t" + i, "kb_hb_tick.png", hbX, hbY, 0.31 * hbSc, 2.04 * hbSc, 919 + i, alpha: 0));
             list.Add(MakeImageNode("kb_hb_avg", "kb_hb_avg.png",   hbX,  calY, 0.73 * hbSc,   1.30 * hbSc,  941, alpha: 0));
 
-            if (judge6Files != null && judge6Files.Length == 6)
+            for (int i = 0; i < grades.Length; i++)
             {
-                for (int i = 0; i < 6; i++)
-                    if (!string.IsNullOrEmpty(judge6Files[i]))
-                    {
-                        int pw = (judge6Sizes != null && judge6Sizes.GetLength(0) > i) ? judge6Sizes[i, 0] : 210;
-                        int ph = (judge6Sizes != null && judge6Sizes.GetLength(0) > i) ? judge6Sizes[i, 1] : 64;
-                        list.Add(MakeHiddenSpriteHolder("kb_osu_j" + (i + 1), judge6Files[i], 954 + i, pw, ph));
-                    }
+                var anim = grades[i];
+                var name = "kb_osu_j" + (i+1);
+                // Preserve the simple .png alias for older bridge versions.
+                assets[name + ".png"] = anim.First.PngBytes;
+                bool animated = anim.Frames.Count > 1;
+                GradeSize(anim,width,out var w,out var h);
+                var module = MakeImageNode(name, name + (animated ? "-0.png" : ".png"), x, y, w, h, 954+i);
+                if (animated)
+                {
+                    for (int n = 0; n < anim.Frames.Count; n++)
+                        assets[name + "-" + n + ".png"] = anim.Frames[n].PngBytes;
+                    module.Kind = Kind.Frames;
+                    int fps = anim.JudgeFps > 0 ? Math.Min(60, anim.JudgeFps) : 20;
+                    module.Content.Int(3,anim.Frames.Count).Int(4,fps).Str(11,name + "-");
+                }
+                list.Add(module);
             }
 
             // Native Malody V in-game "// 皮肤变量" controls (type=98)
@@ -601,33 +621,86 @@ namespace KeySkin
 
         // Attach to a Skin being built for Malody V (4.x -> V or osu! -> V).
         // Returns extra PNG files (kb_osu_j1..6.png) to write into the .msp archive.
-        public static Dictionary<string, byte[]> AttachToSkin(Skin skin, OsuSimOptions opts, byte[][] customJudge6Pngs = null)
+        public static Dictionary<string, byte[]> AttachToSkin(Skin skin, OsuSimOptions opts, OsuAnim[] source = null, JudgeMode mode = JudgeMode.AutoDerive, Action<string> warn = null)
         {
             var extraAssets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             if (skin == null || opts == null || !opts.HasAnyOutput) return extraAssets;
             skin.EnableOsuSim = true;
             skin.Modules.RemoveAll(m => m.Name != null && ManagedModuleNames.Contains(m.Name));
-            var files = new string[6];
-            var sizes = new int[6, 2];
-            var resolved = ResolveJudge6Pngs(opts, customJudge6Pngs);
-            for (int i = 0; i < 6; i++)
+            var native = skin.Modules.Where(m => m.Usage == Usage.Judge).ToList();
+            var anchor = native.Count == 1 ? native[0] : null;
+            var grades = ResolveGrades(opts,source,skin.Keys,mode,warn);
+            var modules = BuildModules(opts,skin.LnCutPx,grades,extraAssets,skin.SourceWidth,
+                anchor?.X ?? 50,anchor?.Y ?? 45);
+            if (native.Count == 0 && !skin.Disabled.Contains(8) && opts.Enabled)
             {
-                string fn = "kb_osu_j" + (i + 1) + ".png";
-                files[i] = fn;
-                extraAssets[fn] = resolved[i];
-                ReadPngSize(resolved[i], out sizes[i, 0], out sizes[i, 1]);
+                modules.Add(FallbackJudge(grades,skin.SourceWidth));
+                skin.StaticJudges.Add("[0]={name='kb_native_judge'}");
             }
-            AddHitBarFallbackAssets(extraAssets, opts);
-            foreach (var m in BuildModules(opts, skin.LnCutPx, files, sizes))
-                skin.Modules.Add(m);
+            if (native.Count > 0 || opts.Enabled) skin.Disabled.Add(8);
+            skin.Modules.AddRange(modules);
             return extraAssets;
+        }
+
+        // V's stock judge cannot be toggled from Lua. Supply an ordinary four-grade
+        // module when there is no authored panel, so switching six tiers off works too.
+        internal static Module FallbackJudge(OsuAnim[] images, double width)
+        {
+            var grades = new Pb();
+            foreach (int index in new[] { 1, 3, 4, 6 })
+            {
+                GradeSize(images[index-1],width,out var w,out var h);
+                grades.Msg(1,new Pb().Str(1,"kb_osu_j" + index + ".png").Real(6,w).Real(7,h));
+            }
+            return new Module { Name="kb_native_judge", Kind=Kind.Judgment, Usage=Usage.Judge,
+                X=50, Y=45, Z=953, Slot=9, Content=grades };
+        }
+
+        // Re-opening a V package in the editor must not silently discard an
+        // imported animation or revert a per-key judgement to a generic preset.
+        internal static OsuAnim[] SavedGrades(Archive archive,string root,VMsg skin)
+        {
+            var saved = new OsuAnim[6];
+            foreach (var module in skin.All(3))
+            {
+                string name = module.M(3).S(3);
+                if (!Regex.IsMatch(name,@"^kb_osu_j[1-6]$")) continue;
+                int i = name.Last() - '1';
+                var image = module.M(7);
+                int count = module.I(2) == (int)Kind.Frames ? Math.Max(1,Math.Min(256,image.I(3))) : 1;
+                var a = new OsuAnim { JudgeFps=image.I(4) };
+                for (int n=0; n<count; n++)
+                {
+                    string path = Archive.Resolve(root,name + (count > 1 ? "-" + n : "") + ".png");
+                    if (!archive.HasOwn(path)) break;
+                    byte[] bytes = archive.Read(path, 32 << 20);
+                    // Only migrate generated digits. Preserve authored transparent images.
+                    if (count == 1 && MalodyToOsu.IsLegacyGrade(bytes, GradeKeys[i])) break;
+                    ReadPngSize(bytes,out int w,out int h);
+                    double scale = image.N(7) > 0 ? h*100/(768*image.N(7)) : 2;
+                    a.Frames.Add(new OsuSprite { PixelWidth=w, PixelHeight=h, PngBytes=bytes, ScaleAdjust=scale });
+                }
+                if (!a.IsEmpty) saved[i] = a;
+            }
+            return saved;
         }
 
         public static string ReadEmbeddedLua() => Skin.ReadScript("OsuSim.lua");
 
         static readonly Lazy<string> SimBlock = new Lazy<string>(() =>
             LuaMarkerBegin + "\n" + ReadEmbeddedLua().TrimEnd() + "\n" + LuaMarkerEnd + "\n");
-        public static string BuildLuaBlock() => SimBlock.Value;
+        public static string BuildLuaBlock(IEnumerable<string> judges, IEnumerable<Module> modules, bool addFallback = false)
+        {
+            var names = judges.Where(n => !string.IsNullOrEmpty(n)).Distinct().Select(Motion.LuaText);
+            var animated = modules.Where(m => m.Kind == Kind.Frames && m.Name != null &&
+                Regex.IsMatch(m.Name, @"^kb_osu_j[1-6]$")).Select(m => "[" + m.Name.Last() + "]=true");
+            string block = SimBlock.Value;
+            if (addFallback)
+                block = block.Insert(LuaMarkerBegin.Length, "\n" + Skin.ReadScript("StaticJudges.lua")
+                    .Replace("JUDGES","[0]={name='kb_native_judge'}") + "\n");
+            return block.Replace("animated = {},", "animated = {" + string.Join(",", animated) + "},")
+                .Replace("nativeNames = { \"judge-1\" }", "nativeNames = {" + string.Join(",", names) + "}");
+        }
 
         public static string ManagedName(byte[] buf, int offset, int length)
         {

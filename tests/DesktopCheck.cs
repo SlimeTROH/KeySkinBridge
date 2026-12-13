@@ -49,6 +49,28 @@ internal static class DesktopCheck
         var target = View<ComboBox>("Target");
         var run = View<Button>("Run");
         var list = View<ListBox>("Jobs");
+        if (args.Length == 3 && args[0] == "--export-judge")
+        {
+            await studio.Add(new[]{args[1]});
+            target.SelectedIndex = (int)ConvertTarget.MalodyV;
+            View<TextBox>("Output").Text = Path.GetFullPath(args[2]);
+            Toggle(View<CheckBox>("Cut"),true);
+            View<TextBox>("CutValue").Text = "60";
+            Toggle(View<CheckBox>("Sim"),true);
+            Toggle(View<CheckBox>("HitBar"),true);
+            await studio.Preview();
+            Check(View<Grid>("Editor").Children.Count == 1,View<TextBlock>("Status").Text);
+            Click(Edit<Button>("RulesTab"));
+            Toggle(Edit<CheckBox>("Judge6"),true);
+            Click(Edit<Button>("Apply"));
+            Check(studio.Validate(out var options, out string error) && options.Sim.ShowJudge6 &&
+                  options.Sim.ShowHitBar && options.Sim.Enabled, error ?? "six-tier settings lost");
+            await studio.Run(false);
+            var exported = (Job)list.Items[0];
+            Check(exported.Written.Count > 0 && exported.Failure == null,View<TextBox>("Log").Text);
+            Console.WriteLine("WPF six-tier exports: " + exported.Written.Count);
+            return;
+        }
         await Draw("home");
         await Draw("compact",848,516);
         Check(!run.IsEnabled,"cannot convert empty queue");

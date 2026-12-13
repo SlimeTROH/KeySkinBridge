@@ -279,44 +279,8 @@ local function installKeyBridgeOsuSim()
     local jcnt_dirty = { false, false, false, false, false, false }
     local last_hud_flush_ms = -1e9
     local last_anim_ms = -1e9
-    local last_precull_ms = -1e9
-    local judge_sprite_dirty = false
     local last_acc_val = 1.0
 
-    -- Self-contained Camera callback subscription (never depends on external local cameraListener)
-    local cam_cb_dispatch, cam_cb_active = nil, false
-    local watch_cam = nil
-    local function set_precull_listener(cb, add)
-        local ok = pcall(function()
-            local cam = CS.UnityEngine.Camera
-            if add then
-                if cam_cb_active then return end
-                cam_cb_dispatch = cb
-                local managed = cam.CameraCallback(cam_cb_dispatch)
-                local prev = cam.onPreCull
-                local res = CS.System.Delegate.Combine(prev, managed)
-                cam.onPreCull = res
-                cam_cb_active = true
-                if xlua and xlua.release then
-                    if prev and res then xlua.release(res) end
-                    xlua.release(managed)
-                end
-            else
-                if not cam_cb_active or not cam_cb_dispatch then return end
-                local managed = cam.CameraCallback(cam_cb_dispatch)
-                local prev = cam.onPreCull
-                cam.onPreCull = CS.System.Delegate.Remove(prev, managed)
-                cam_cb_active = false
-                cam_cb_dispatch = nil
-                if xlua and xlua.release then xlua.release(managed) end
-            end
-        end)
-        return ok
-    end
-
-    -- Zero-GC 6-tier judge pop-in/fade animation (using compiled SkinModuleBaseWrap) + exclusive in-place combo
-    local judge_sprites = {}
-    local native_judges = {}
     local hidden_combos = {}
     local last_osu_jr = nil
     local judge_anim_t0_ms = 0
@@ -328,8 +292,8 @@ local function installKeyBridgeOsuSim()
     local rel_tmp = {}
     local v1tk = { nxt = {}, seg = {}, broke = {}, held = 0, nextDue = math.huge }
     local mob = {
-        judgeMode = false, jMods = {}, jOrigX = 0, jOrigY = 0, jHasOrig = false,
-        jX = 0, jY = 0, curJr = nil, lsc = -1, ldy = -999, lal = -1,
+        judgeMode = false, jMods = {}, nativeNames = { "judge-1" }, animated = {},
+        jY = 0, curJr = nil, lsc = -1, ldy = -999, lal = -1,
         hiddenJudges = {},
         -- Auto-calibrated Malody audio offset (hit_dis) delta for independent engine:
         -- sample = (e:NoteTime() - e:Offset()) - raw_press_time -> isolates true Malody offset without player bias!
@@ -384,20 +348,6 @@ local function installKeyBridgeOsuSim()
         return st
     end
 
-    local function extract_sprite_from_module(mod)
-        if not mod then return nil end
-        local ok, sp = pcall(function()
-            local go = mod.gameObject
-            if not go then return nil end
-            local img = go:GetComponentInChildren(typeof(CS.UnityEngine.UI.Image), true)
-            if img and img.sprite then return img.sprite end
-            local sr = go:GetComponentInChildren(typeof(CS.UnityEngine.SpriteRenderer), true)
-            if sr and sr.sprite then return sr.sprite end
-            return nil
-        end)
-        return ok and sp or nil
-    end
-
     local function set_osu_combo(val, immediate)
         local prev = osu_combo
         osu_combo = val
@@ -411,9 +361,11 @@ local function installKeyBridgeOsuSim()
                 combo_dirty = true
             end
             if val > prev and val > 0 then
-                combo_anim_t0_ms = now_real_ms()
+                -- Several keys may land on the same update.
+                mob.comboPending = true
                 combo_anim_active = true
             elseif val == 0 and combo_anim_active then
+                mob.comboPending = nil
                 combo_anim_active = false
                 if combo_last_sc ~= combo_base_scale then
                     combo_last_sc = combo_base_scale
@@ -500,30 +452,9 @@ local function installKeyBridgeOsuSim()
         hidden_combos = {}
     end
 
-    -- Zero-GC transform & alpha update using compiled SkinModuleBaseWrap (plain floats, NO Vector3/Color boxing!)
+    -- Cache module writes to avoid invalidating the canvas for unchanged values.
     local function apply_judge_mod(sc, dy_pct, al)
-        if #native_judges > 0 then
-            for idx = 1, #native_judges do
-                local nj = native_judges[idx]
-                local m = nj.mod
-                if m then
-                    if abs(sc - nj.lsc) > 0.002 then
-                        nj.lsc = sc
-                        m.ScaleX = nj.origSX * sc
-                        m.ScaleY = nj.origSY * sc
-                    end
-                    if abs(dy_pct - nj.ldy) > 0.15 then
-                        nj.ldy = dy_pct
-                        m.Y = nj.origY + dy_pct
-                    end
-                    local a100 = nj.baseAlpha * al
-                    if abs(a100 - nj.lal) > 0.4 then
-                        nj.lal = a100
-                        m.Alpha = a100
-                    end
-                end
-            end
-        elseif mob.judgeMode and mob.curJr then
+        if mob.judgeMode and mob.curJr then
             local m = mob.jMods[mob.curJr]
             if m then
                 if abs(sc - mob.lsc) > 0.002 then
@@ -535,53 +466,12 @@ local function installKeyBridgeOsuSim()
                     mob.ldy = dy_pct
                     m.Y = mob.jY + dy_pct
                 end
-                local a100 = 100.0 * al
-                if abs(a100 - mob.lal) > 0.4 or a100 <= 0.1 then
+                -- Module.Alpha is an integer in V. xLua reads a fractional
+                -- number as zero, which makes the dissolve blink on every hit.
+                local a100 = floor(100.0 * al + 0.5)
+                if a100 ~= mob.lal then
                     mob.lal = a100
                     m.Alpha = a100
-                    if a100 <= 0.1 then m.X = -5000 end
-                end
-            end
-        end
-    end
-
-    -- Minimal onPreCull sprite guard: runs ONLY on 1 camera (watch_cam), throttled to ~60Hz after hit frame
-    -- so 1000+ FPS unlimited gameplay does not invoke xLua Image.sprite reflection thousands of times/sec!
-    local function precull_judge_sprite(cam)
-        if not active or not use_osu_judge6 or #native_judges == 0 then return end
-        if watch_cam and cam ~= watch_cam then return end
-        if not judge_anim_active and not judge_sprite_dirty then return end
-        local sp = last_osu_jr and judge_sprites[last_osu_jr]
-        if not judge_sprite_dirty then
-            local tnow = now_real_ms()
-            if tnow >= last_precull_ms and tnow - last_precull_ms < 16 then return end
-            last_precull_ms = tnow
-        else
-            judge_sprite_dirty = false
-            last_precull_ms = now_real_ms()
-        end
-        if judge_anim_active and sp then
-            for idx = 1, #native_judges do
-                local nj = native_judges[idx]
-                local pl = nj.player
-                if nj.targetFps and pl and pl.IsPlaying and pl.FPS > nj.targetFps + 0.05 then
-                    pl.FPS = nj.targetFps
-                    pl:Play()
-                end
-                if nj.uiImg then
-                    if nj.uiImg.sprite ~= sp then nj.uiImg.sprite = sp end
-                elseif nj.sr then
-                    if nj.sr.sprite ~= sp then nj.sr.sprite = sp end
-                end
-            end
-        elseif last_osu_jr then
-            -- Suppress stray delayed Malody native judge flashes after our osu! animation already faded to 0
-            for idx = 1, #native_judges do
-                local nj = native_judges[idx]
-                local m = nj.mod
-                if m and nj.lal > 0.1 then
-                    nj.lal = 0
-                    m.Alpha = 0
                 end
             end
         end
@@ -593,14 +483,13 @@ local function installKeyBridgeOsuSim()
         if not t_now then t_now = now_real_ms() end
         if (not force) and t_now >= last_anim_ms and (t_now - last_anim_ms < 8) then return end
         last_anim_ms = t_now
-        if use_osu_judge6 and (#native_judges > 0 or mob.judgeMode) and judge_anim_active and last_osu_jr then
+        if use_osu_judge6 and mob.judgeMode and judge_anim_active and last_osu_jr then
             local dt = (t_now - judge_anim_t0_ms) * 0.001
             if dt < 0 then dt = 0 end
             local dur = (last_osu_jr == 6) and 0.420 or 0.400
             if dt >= dur then
                 apply_judge_mod(1.0, 0.0, 0.0)
                 judge_anim_active = false
-                judge_sprite_dirty = true
             elseif last_osu_jr == 6 then
                 -- Classic osu!mania MISS: punchy slam 1.58 -> 1.00 + gravity drop (-3.0% screen H) + smooth fade-out
                 local sc
@@ -628,7 +517,7 @@ local function installKeyBridgeOsuSim()
                     local e = 1.0 - (1.0 - u) * (1.0 - u)
                     sc = 0.62 + (peak - 0.62) * e
                     dy_px = -15.0 + 21.0 * e
-                    al = (dt < 0.038) and (0.15 + 0.85 * (dt / 0.038)) or 1.0
+                    al = 1.0
                 elseif dt < 0.155 then
                     local u = (dt - 0.055) / 0.100
                     local e = 1.0 - (1.0 - u) * (1.0 - u)
@@ -670,44 +559,24 @@ local function installKeyBridgeOsuSim()
         end
     end
 
+    -- The score engine processes every hit. Only the last result of a chord
+    -- can reach the display, so touch Unity at most once per update.
     local function trigger_judge_anim(jr)
-        last_osu_jr = jr
-        if not active or not use_osu_judge6 or (#native_judges == 0 and not mob.judgeMode) then return end
-        judge_anim_t0_ms = now_real_ms()
-        judge_anim_active = true
-        judge_sprite_dirty = true
-        if #native_judges > 0 then
-            local sp = judge_sprites[jr]
-            for idx = 1, #native_judges do
-                local nj = native_judges[idx]
-                if nj.go and not nj.go.activeSelf then nj.go:SetActive(true) end
-                if nj.uiImg then
-                    if not nj.uiImg.enabled then nj.uiImg.enabled = true end
-                    if sp and nj.uiImg.sprite ~= sp then nj.uiImg.sprite = sp end
-                elseif nj.sr then
-                    if not nj.sr.enabled then nj.sr.enabled = true end
-                    if sp and nj.sr.sprite ~= sp then nj.sr.sprite = sp end
-                end
-                local pl = nj.player
-                if pl then
-                    if nj.targetFps then pl.FPS = nj.targetFps end
-                    pl:Play()
-                end
-            end
-        elseif mob.judgeMode then
-            if mob.curJr and mob.curJr ~= jr then
-                local pm = mob.jMods[mob.curJr]
-                if pm then pm.Alpha = 0; pm.X = -5000 end
-            end
+        if active and use_osu_judge6 and mob.judgeMode then mob.pending = jr end
+    end
+
+    local function flush_judge(now)
+        local jr = mob.pending
+        mob.pending = nil
+        if mob.curJr ~= jr then
+            local prev = mob.jMods[mob.curJr]
+            if prev then prev.Alpha = 0 end
             mob.curJr = jr
-            mob.lsc = -1; mob.ldy = -999; mob.lal = -1
-            local jm = mob.jMods[jr]
-            if jm then
-                jm.X = mob.jX
-                jm.Y = mob.jY
-            end
+            mob.lsc, mob.ldy, mob.lal = -1, -999, -1
         end
-        tick_visual_anim(judge_anim_t0_ms, true)
+        last_osu_jr, judge_anim_t0_ms, judge_anim_active = jr, now, true
+        if mob.animated[jr] then mob.jMods[jr]:Play() end
+        tick_visual_anim(now, true)
     end
 
     local function get_cs_type(fullName)
@@ -1224,7 +1093,7 @@ local function installKeyBridgeOsuSim()
                     local a = aLut[r]
                     if tk.mod and abs(a - tk.la) >= 3.5 then
                         tk.la = a
-                        tk.mod.Alpha = a
+                        tk.mod.Alpha = floor(a + 0.5)
                     end
                 end
                 p = p - 1
@@ -1278,8 +1147,7 @@ local function installKeyBridgeOsuSim()
                 t.lastX=bi
             end
             if t.lastGrade~=jr then t.img.color=hb.gradeCol[jr]; t.lastGrade=jr end
-            t.la = 1.0
-            t.cg.alpha = 1.0
+            if t.la ~= 1.0 then t.la = 1.0; t.cg.alpha = 1.0 end
 
             if jr <= maxAvgGrade then
                 t.norm = norm
@@ -1310,8 +1178,7 @@ local function installKeyBridgeOsuSim()
             if t.mod then
                 if t.lastX==nil then t.mod.Y=hb.mBgY end
                 if t.lastX~=norm then t.mod.X=hb.mBgX+norm*hb.mHalfW; t.lastX=norm end
-                t.la = 100
-                t.mod.Alpha = 100
+                if t.la ~= 100 then t.la = 100; t.mod.Alpha = 100 end
             end
             if jr <= maxAvgGrade then
                 t.norm = norm
@@ -1328,8 +1195,6 @@ local function installKeyBridgeOsuSim()
     end
 
     local function detach_visual_hooks()
-        set_precull_listener(nil, false)
-        watch_cam = nil
         cached_tmp_font = nil
         destroy_hit_bar()
         restore_hidden_combos()
@@ -1342,38 +1207,17 @@ local function installKeyBridgeOsuSim()
             end)
         end
         mob.hiddenJudges = {}
+        mob.pending, mob.comboPending = nil, nil
+        _kbSixActive = false
         mob.judgeMode = false
         mob.curJr = nil
         for i = 1, 6 do
             local jm = mob.jMods[i]
-            if jm then pcall(function() jm.Alpha = 0; jm.X = -5000 end) end
+            if jm then pcall(function() jm.Alpha = 0 end) end
         end
         judge_anim_active = false
         combo_anim_active = false
         last_anim_ms = -1e9
-        last_precull_ms = -1e9
-        judge_sprite_dirty = false
-        for _, nj in ipairs(native_judges) do
-            pcall(function()
-                if nj.player and not nj.player:Equals(nil) and nj.origFps and nj.origFps > 0 then
-                    nj.player.FPS = nj.origFps
-                end
-                if nj.mod and not nj.mod:Equals(nil) then
-                    nj.mod.ScaleX = nj.origSX
-                    nj.mod.ScaleY = nj.origSY
-                    nj.mod.Y = nj.origY
-                    nj.mod.Alpha = nj.origAlpha
-                end
-                if nj.uiImg and not nj.uiImg:Equals(nil) and nj.origSprite then
-                    nj.uiImg.sprite = nj.origSprite
-                end
-                if nj.sr and not nj.sr:Equals(nil) and nj.origSprite then
-                    nj.sr.sprite = nj.origSprite
-                end
-            end)
-        end
-        native_judges = {}
-        judge_sprites = {}
         last_osu_jr = nil
     end
 
@@ -1501,67 +1345,6 @@ local function installKeyBridgeOsuSim()
                 set_osu_combo(osu_combo, true)
             end
 
-            -- 2. Optional 6-tier osu! judgement: hide ONLY real native judge modules (Usage=7 / Kind=4800 / judge*)
-            --    and NEVER touch SkinRuntimeMultiFrame press lights (press-1..4)!
-            --    Always drive our dedicated aspect-correct kb_osu_j1..6 nodes directly (identical on PC/Android/iOS,
-            --    zero padded-RectTransform bloat, zero 38-frame framePlayer fighting, zero Camera.onPreCull cost!).
-            if use_osu_judge6 then
-                local hasMobJ = false
-                for i = 1, 6 do if mob.jMods[i] then hasMobJ = true; break end end
-                if hasMobJ then
-                    local seenJ = {}
-                    local gotNativePos = false
-                    mob.jX, mob.jY = mob.jOrigX, mob.jOrigY
-                    local function hide_judge_mod(m)
-                        if not m then return end
-                        local id = nil
-                        pcall(function() if m.gameObject then id = m.gameObject:GetInstanceID() end end)
-                        if id and seenJ[id] then return end
-                        if id then seenJ[id] = true end
-                        local ox, oy, oa = m.X, m.Y, m.Alpha
-                        if (not gotNativePos) and type(ox) == "number" and ox > -1000 and type(oy) == "number" then
-                            mob.jX, mob.jY = ox, oy
-                            gotNativePos = true
-                        end
-                        mob.hiddenJudges[#mob.hiddenJudges + 1] = { mod = m, origX = ox or 0, origAlpha = oa or 100 }
-                        m.Alpha = 0
-                        m.X = -5000
-                    end
-                    local mfType = nil
-                    pcall(function() mfType = typeof(CS.Malody.Scene.Play.Skin.Module.SkinRuntimeMultiFrame) end)
-                    if not mfType then
-                        pcall(function() mfType = typeof(CS.Malody.Scene.Play.Skin.SkinRuntimeMultiFrame) end)
-                    end
-                    if mfType then
-                        local allMf = CS.UnityEngine.Object.FindObjectsOfType(mfType, true)
-                        if allMf then
-                            for i = 0, allMf.Length - 1 do
-                                local item = allMf[i]
-                                if item then
-                                    local isJudge = false
-                                    pcall(function()
-                                        local f = item:GetType():GetField("oka", flags)
-                                        local ov = f and f:GetValue(item)
-                                        local js = ov and tostring(ov) or ""
-                                        -- Strictly Usage=7 (Judge) or Type=4800 (Judgment); never Usage=99 press lights!
-                                        if js:find('"usage"%s*:%s*7%f[%D]') or js:find('"type"%s*:%s*4800%f[%D]') or js:find('"Usage"%s*:%s*7%f[%D]') then
-                                            isJudge = true
-                                        end
-                                    end)
-                                    if isJudge then hide_judge_mod(item) end
-                                end
-                            end
-                        end
-                    end
-                    for _, jname in ipairs({ "judge", "Judge", "judge-1", "judge-2", "judge-3", "judge-4" }) do
-                        local m = Module:Find(jname)
-                        if m then hide_judge_mod(m) end
-                    end
-                    mob.judgeMode = true
-                    mob.curJr = nil
-                end
-            end
-
             -- 3. Cache TMP font once at Init() for zero-overhead Result Card creation on OnFinish()
             if show_result_card and node_score and node_score.gameObject then
                 pcall(function()
@@ -1600,30 +1383,20 @@ local function installKeyBridgeOsuSim()
             end)
         end
 
-        -- 2b. Pure official-API 6-tier osu! judgement fallback (drives kb_osu_j1..6 directly without CS.*)
-        if use_osu_judge6 and #native_judges == 0 and not mob.judgeMode then
-            local hasMobJ = false
-            for i = 1, 6 do if mob.jMods[i] then hasMobJ = true; break end end
-            if hasMobJ then
-                pcall(function()
-                    mob.jX, mob.jY = mob.jOrigX, mob.jOrigY
-                    local gotNativePos = false
-                    for _, jname in ipairs({ "judge", "Judge", "judge-1", "judge-2", "judge-3", "judge-4" }) do
-                        local m = Module:Find(jname)
-                        if m then
-                            local ox, oy, oa = m.X, m.Y, m.Alpha
-                            if (not gotNativePos) and type(ox) == "number" and ox > -1000 and type(oy) == "number" then
-                                mob.jX, mob.jY = ox, oy
-                                gotNativePos = true
-                            end
-                            mob.hiddenJudges[#mob.hiddenJudges + 1] = { mod = m, origX = ox or 0, origAlpha = oa or 100 }
-                            m.Alpha = 0
-                            m.X = -5000
-                        end
-                    end
-                    mob.judgeMode = true
-                    mob.curJr = nil
-                end)
+        -- The exporter knows the names of the real judgment modules. Avoid
+        -- scanning frame players (press lights can have the same runtime type).
+        if active and use_osu_judge6 and mob.ready then
+            mob.judgeMode = true
+            _kbSixActive = true
+            for _, name in ipairs(mob.nativeNames) do
+                local m = Module:Find(name)
+                if m then
+                    mob.hiddenJudges[#mob.hiddenJudges + 1] = {
+                        mod = m, origX = m.X or 0, origAlpha = m.Alpha or 100
+                    }
+                    m.Alpha = 0
+                    m.X = -5000
+                end
             end
         end
 
@@ -2197,26 +1970,23 @@ local function installKeyBridgeOsuSim()
         hud_dirty, combo_dirty = false, false
         last_hud_flush_ms = -1e9
         last_anim_ms = -1e9
-        last_precull_ms = -1e9
-        judge_sprite_dirty = false
         max_osu_combo = 0
         set_osu_combo(0, true)
         reset_hit_bar()
         perfect_osu_combo = 0
         combo_coeff = 0
         last_osu_jr = nil
+        mob.pending, mob.comboPending = nil, nil
         judge_anim_active = false
         combo_anim_active = false
         last_anim_ms = -1e9
-        last_precull_ms = -1e9
-        judge_sprite_dirty = false
         mob.pressRaw = {}
-        if #native_judges > 0 or mob.judgeMode then apply_judge_mod(1.0, 0.0, 0.0) end
+        if mob.judgeMode then apply_judge_mod(1.0, 0.0, 0.0) end
         if mob.judgeMode then
             mob.curJr = nil
             for i = 1, 6 do
                 local jm = mob.jMods[i]
-                if jm then jm.Alpha = 0; jm.X = -5000 end
+                if jm then jm.Alpha = 0 end
             end
         end
         if use_osu_combo and node_combo then
@@ -2274,19 +2044,15 @@ local function installKeyBridgeOsuSim()
         mob.biasSamples = {}
         mob.pressRaw = {}
         mob.jMods = {}
-        mob.jHasOrig = false
+        mob.ready = true
         for i = 1, 6 do
             local jm = Module:Find("kb_osu_j" .. i)
             if jm then
                 mob.jMods[i] = jm
-                if not mob.jHasOrig then
-                    local okp, jx, jy = pcall(function() return jm.X, jm.Y end)
-                    if okp and type(jx) == "number" and jx > -1000 and type(jy) == "number" then
-                        mob.jOrigX, mob.jOrigY, mob.jHasOrig = jx, jy, true
-                    end
-                end
+                mob.jY = jm.Y or 0
                 jm.Alpha = 0
-                jm.X = -5000
+            else
+                mob.ready = false
             end
         end
 
@@ -2607,7 +2373,7 @@ local function installKeyBridgeOsuSim()
             if hb.barOnly and hb.dirty then flush_hit_bar(now_real_ms(), false) end
             return
         end
-        if not (use_independent_engine and dl_ptr <= dl_len) and not (combo_dirty or hud_dirty or hb.dirty or judge_anim_active or combo_anim_active) then return end
+        if not (use_independent_engine and dl_ptr <= dl_len) and not (combo_dirty or hud_dirty or hb.dirty or mob.pending or judge_anim_active or combo_anim_active) then return end
         local raw_ms = Game:Time()
         local now_song = raw_ms + mob.clockBias
         -- Animation origins use the raw clock. Applying audio correction
@@ -2618,13 +2384,16 @@ local function installKeyBridgeOsuSim()
         end
         if combo_dirty or hud_dirty then flush_hud(false, now_real) end
         if hb.dirty then flush_hit_bar(now_real, false) end
-        if judge_anim_active or combo_anim_active then tick_visual_anim(now_real, false) end
+        if mob.comboPending then
+            combo_anim_t0_ms, mob.comboPending = now_real, nil
+        end
+        if mob.pending then flush_judge(now_real)
+        elseif judge_anim_active or combo_anim_active then tick_visual_anim(now_real, false) end
     end
 
     function OnHit(...)
         if prevHit then prevHit(...) end
         if active then
-            if use_osu_judge6 then judge_sprite_dirty = true end
             if use_independent_engine and not mob.biasLocked then
                 -- Auto-calibrate Malody's global Audio Offset (hit_dis) once from 3 consistent hits:
                 -- cal_t = NoteTime - Offset isolates true Malody offset without being fooled by player early/late bias!

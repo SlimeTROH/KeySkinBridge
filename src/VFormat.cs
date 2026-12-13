@@ -238,7 +238,7 @@ namespace KeySkin
             if(ParentLinks.Count>0) scripts.Add(ReadScript("ParentLinks.lua").Replace("PARENT_LINKS",string.Join(",\n",ParentLinks)));
             var screenModules=Modules.Where(m=>m.ScreenBlend).Select(m=>Motion.LuaText(m.Name)).ToList();
             if(screenModules.Count>0) scripts.Add(ReadScript("ScreenBlend.lua").Replace("SCREEN_MODULES",string.Join(",",screenModules)));
-            if(EnableOsuSim) scripts.Add(OsuSim.BuildLuaBlock());
+            if(EnableOsuSim) scripts.Add(OsuSim.BuildLuaBlock(Modules.Where(m => m.Usage==Usage.Judge).Select(m => m.Name),Modules));
             scripts.Add(ReadScript("SceneCleanup.lua"));
             return string.Join("\n",scripts);
         }

@@ -36,6 +36,7 @@ do
     end
     function OnHit()
         if previousHit then previousHit() end
+        if _kbSixActive then return end
         local hit = Game:HitEvent()
         if not hit then return end
         local grade = hit:JudgeResult()
@@ -55,6 +56,7 @@ do
     end
     function Update()
         if previousUpdate then previousUpdate() end
+        if _kbSixActive or not next(active) then return end
         local now = Game:Time()
         for item in pairs(active) do
             local dt = now - item.start
