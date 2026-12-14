@@ -193,6 +193,38 @@ namespace KeySkin
                 HitBottom = hitYFromBottom, Hit = hitY, Reference = refW720 };
         }
 
+        // The up and down states share a pivot, so pad rather than stretching
+        // the shorter state. Used by both the exporter and the live preview.
+        internal static bool LoadKey(OsuSkin osu, OsuManiaSection m, int i,
+            out byte[] upBytes, out byte[] dnBytes, out double keyH720)
+        {
+            upBytes = dnBytes = null;
+            keyH720 = 0;
+            string sym = m.FallbackSymbol(i);
+            var upAnim = osu.ResolveAnimation(m.GetImage("KeyImage" + i), "mania-key" + sym, allowAnim: false);
+            var dnAnim = osu.ResolveAnimation(m.GetImage("KeyImage" + i + "D"), "mania-key" + sym + "D", allowAnim: false);
+            if (upAnim.IsAllTransparent && dnAnim.IsAllTransparent) return false;
+
+            var upSp = upAnim.First;
+            var dnSp = dnAnim.First ?? upSp;
+            if (upSp == null && dnSp == null) return false;
+
+            double targetDispH = Math.Max(upSp?.DisplayHeight ?? 0, dnSp?.DisplayHeight ?? 0);
+            if (targetDispH <= 0.1) return false;
+            keyH720 = targetDispH * OsuSkin.Unit768To720;
+
+            upBytes = upSp != null ? OsuSkin.PadToDisplayHeight(upSp, targetDispH) : OsuSkin.MakeTransparentPng();
+            dnBytes = dnSp != null ? OsuSkin.PadToDisplayHeight(dnSp, targetDispH) : upBytes;
+
+            bool flipKey = m.UpsideDown && m.FlipWhenUpsideDown("KeyFlipWhenUpsideDown" + i, true);
+            if (flipKey)
+            {
+                upBytes = OsuSkin.FlipVerticalPng(upBytes);
+                dnBytes = OsuSkin.FlipVerticalPng(dnBytes);
+            }
+            return true;
+        }
+
         internal sealed class NotePixels
         {
             public byte[] Tap, Head, Tail, Body;
@@ -342,7 +374,7 @@ namespace KeySkin
             for (int i = 0; i < k; i++)
             {
                 var bgCol = m.GetColour("Colour" + (i + 1), OsuColor.Black);
-                int bgOpacity = (int)Math.Round(bgCol.DoubledAlpha() * 100.0);
+                int bgOpacity = bgCol.ManiaOpacity;
                 if (bgOpacity > 0)
                 {
                     anyColBg = true;
@@ -365,7 +397,7 @@ namespace KeySkin
             }
 
             var lineCol = m.GetColour("ColourColumnLine", OsuColor.White);
-            int lineOpacity = (int)Math.Round(lineCol.DoubledAlpha() * 100.0);
+            int lineOpacity = lineCol.ManiaOpacity;
             if (lineOpacity > 0)
             {
                 double lineH = Math.Max(0, Height720 - hitYFromBottom);
@@ -495,29 +527,7 @@ namespace KeySkin
             int keyZ = m.KeysUnderNotes ? 5 : 20;
             for (int i = 0; i < k; i++)
             {
-                string sym = m.FallbackSymbol(i);
-                var upAnim = osu.ResolveAnimation(m.GetImage("KeyImage" + i), "mania-key" + sym, allowAnim: false);
-                var dnAnim = osu.ResolveAnimation(m.GetImage("KeyImage" + i + "D"), "mania-key" + sym + "D", allowAnim: false);
-                if (upAnim.IsAllTransparent && dnAnim.IsAllTransparent) continue;
-
-                var upSp = upAnim.First;
-                var dnSp = dnAnim.First ?? upSp;
-                if (upSp == null && dnSp == null) continue;
-
-                double targetDispH = Math.Max(upSp?.DisplayHeight ?? 0, dnSp?.DisplayHeight ?? 0);
-                if (targetDispH <= 0.1) continue;
-                double keyH720 = targetDispH * OsuSkin.Unit768To720;
-
-                byte[] upBytes = upSp != null ? OsuSkin.PadToDisplayHeight(upSp, targetDispH) : OsuSkin.MakeTransparentPng();
-                byte[] dnBytes = dnSp != null ? OsuSkin.PadToDisplayHeight(dnSp, targetDispH) : upBytes;
-
-                bool flipKey = m.UpsideDown && m.FlipWhenUpsideDown("KeyFlipWhenUpsideDown" + i, true);
-                if (flipKey)
-                {
-                    upBytes = OsuSkin.FlipVerticalPng(upBytes);
-                    dnBytes = OsuSkin.FlipVerticalPng(dnBytes);
-                }
-
+                if (!LoadKey(osu, m, i, out var upBytes, out var dnBytes, out var keyH720)) continue;
                 string upFile = PutAsset(upBytes);
                 string dnFile = PutAsset(dnBytes);
                 coverCandidate = coverCandidate ?? upFile;
@@ -678,8 +688,10 @@ namespace KeySkin
             var visibleFrames = grades.SelectMany(g => g.Frames).Where(f => !f.IsTransparent).ToList();
             double maxDispW = visibleFrames.Count > 0 ? visibleFrames.Max(f => f.DisplayWidth) : 16;
             double maxDispH = visibleFrames.Count > 0 ? visibleFrames.Max(f => f.DisplayHeight) : 16;
-            double drawW = Math.Max(2, maxDispW * OsuSkin.Unit768To720);
-            double drawH = Math.Max(2, maxDispH * OsuSkin.Unit768To720);
+            double drawW = Math.Max(2, maxDispW * OsuSkin.ManiaJudgeScale * OsuSkin.Unit768To720);
+            double drawH = Math.Max(2, maxDispH * OsuSkin.ManiaJudgeScale * OsuSkin.Unit768To720);
+            if (drawH > 104) { drawW *= 104 / drawH; drawH = 104; }
+            if (drawW > 420) { drawH *= 420 / drawW; drawW = 420; }
             int canvasW = Math.Max(2, Math.Min(1024, (int)Math.Round(maxDispW * 2)));
             int canvasH = Math.Max(2, Math.Min(1024, (int)Math.Round(maxDispH * 2)));
 
@@ -1074,7 +1086,7 @@ namespace KeySkin
         }
 
         public static Conversion.Result Convert(string input, string output, ConvertTarget target, Action<string> log,
-            double compensation = 0, double aspect = 16d / 9, bool nativeNotes = false, JudgeMode judgeMode = JudgeMode.AutoDerive, double? lnCutPx = null, OsuSimOptions osuSim = null)
+            double compensation = 0, double aspect = 16d / 9, bool nativeNotes = false, JudgeMode judgeMode = JudgeMode.AutoDerive, double? lnCutPx = null, OsuSimOptions osuSim = null, int? hands = null)
         {
             string fullInput = Path.GetFullPath(input);
             if (File.Exists(fullInput) && Path.GetFileName(fullInput).Equals("skin.ini", StringComparison.OrdinalIgnoreCase))
@@ -1108,8 +1120,10 @@ namespace KeySkin
                 string tempToDelete = null, vTempToDelete = null;
                 try
                 {
-                    string mszPath = builder.WriteMsz(outDir, stem, supportedKeys, out tempToDelete, keepFinalMsz: want4x, log: log);
-                    if (want4x) result.Files.Add(mszPath);
+                    string mszPath = builder.WriteMsz(outDir, stem, supportedKeys, out tempToDelete, keepFinalMsz: want4x && !(hands<100), log: log);
+                    if (want4x && hands<100)
+                        result.Files.AddRange(SmallHands.Legacy(mszPath,outDir,log,aspect,hands.Value,null,stem).Files);
+                    else if (want4x) result.Files.Add(mszPath);
                     if (builder.DetectedSourceLnCut > 0.5)
                     {
                         if (!lnCutPx.HasValue)
@@ -1136,7 +1150,7 @@ namespace KeySkin
                             // Keep V logs compact & avoid echoing internal temp filename
                             if (msg.Contains(".keyskin-osu-")) return;
                             log(msg);
-                        }, compensation, aspect, null, nativeNotes, customTitle: osu.Name, customStem: stem, lnCutPx: lnCutPx, osuSim: osuSim, judgeSets: builder.judgeSets, judgeMode: judgeMode);
+                        }, compensation, aspect, null, nativeNotes, customTitle: osu.Name, customStem: stem, lnCutPx: lnCutPx, osuSim: osuSim, judgeSets: builder.judgeSets, judgeMode: judgeMode, hands:hands);
                         result.Files.AddRange(vRes.Files);
                         result.Failed += vRes.Failed;
                     }

@@ -9,6 +9,7 @@
 -- Wrap in a local function so LnCutStandalone never consumes the host chunk's 200-local budget.
 local function installKeyBridgeLnCut()
     local lnCutPx=LN_CUT_PX
+    local shortHolds={}
     local prevInit,prevRetry,prevInput,prevUpdate,prevFinish=Init,OnRetry,OnInput,Update,OnFinish
     local abs=math.abs
     local unity,root,camera,widget,layer,screen,v2,v3,spriteType,uiRectType,scaledType,simple
@@ -240,6 +241,8 @@ local function installKeyBridgeLnCut()
                         e.tailZero=abs(tp.x)<.001 and abs(tp.y)<.001
                     end
                     pcall(readHoldTiming,e,carrier)
+                    local limit=shortHolds[e.lane]
+                    e.minSpan=limit and limit[1] or 0
                 end
                 if e.endMs>e.startMs then
                     local row=byLane[e.lane]
@@ -325,23 +328,36 @@ local function installKeyBridgeLnCut()
                 end
                 local cutUnits=(noteSy==1) and baseCut or (baseCut/noteSy)
 
+                local reserve=e.minSpan or 0
                 local hideAll=false
                 local usedUiFast=false
                 if (not e.isSimple) and e.bodyUi and useAff then
                     -- Preserve the engine's clamped distance, including 3D.
                     usedUiFast=true
                     local tDist=distance(tDy)
-                    -- Match native rounding around the visibility thresholds.
-                    if linearScale and (abs(tDist-cutUnits-.05)<.02 or abs(tDist-cutUnits-20)<.02) then
+                    -- A negative cut expands only the drawn strip and tail.
+                    -- The body pivot must follow this signed shift as well.
+                    if reserve>0 then
+                        local span
+                        if hDy>0 then
+                            span=tDist-distance(hDy)
+                        elseif tDist<=cutUnits+reserve+20 then
+                            -- Includes frozen heads and native AutoPlay, where
+                            -- there is no OnInput event to identify the latch.
+                            span=bodySr.size.y*e.cachedBodySy
+                        end
+                        if span then cutUnits=math.min(cutUnits,span-reserve) end
+                        if abs(cutUnits)<=0.0005 then goto nextHold end
+                    elseif linearScale and (abs(tDist-cutUnits-.05)<.02 or abs(tDist-cutUnits-20)<.02) then
                         tDist=exactDistance(tDy)
                     end
-                    if hDy>0 then
+                    if reserve==0 and hDy>0 then
                         local hDist=distance(hDy)
                         if linearScale and abs(tDist-hDist-cutUnits-.05)<.02 then
                             tDist,hDist=exactDistance(tDy),exactDistance(hDy)
                         end
                         if (tDist-hDist)<=cutUnits+0.05 then hideAll=true end
-                    elseif tDist<=cutUnits+20 then
+                    elseif reserve==0 and tDist<=cutUnits+20 then
                         local hDistRaw=distance(hDy)
                         if linearScale and abs(tDist-hDistRaw-cutUnits-.05)<.02 then
                             tDist,hDistRaw=exactDistance(tDy),exactDistance(hDy)
@@ -360,6 +376,10 @@ local function installKeyBridgeLnCut()
                     if e.ppuDivH>0 then
                         local sc=bodyTr.localScale
                         local h=abs(sc.y)/e.ppuDivH
+                        if reserve>0 then
+                            cutUnits=math.min(cutUnits,h-reserve)
+                            if abs(cutUnits)<=0.0005 then goto nextHold end
+                        end
                         if h<=cutUnits+0.05 then
                             hideAll=true
                         else
@@ -377,6 +397,10 @@ local function installKeyBridgeLnCut()
                 else
                     local bsy=e.cachedBodySy
                     local cur=bodySr.size
+                    if reserve>0 then
+                        cutUnits=math.min(cutUnits,cur.y*bsy-reserve)
+                        if abs(cutUnits)<=0.0005 then goto nextHold end
+                    end
                     local cutSizeY=cutUnits/bsy
                     if cur.y<=cutSizeY+0.0005 then
                         hideAll=true
@@ -399,7 +423,7 @@ local function installKeyBridgeLnCut()
                         rec.hidTail=true
                     end
                 else
-                    if e.bodySdZero and noteSy==1 and v2TailCut then
+                    if e.bodySdZero and cutUnits==baseCut and v2TailCut then
                         rec.bodyDelta,rec.hasDelta=v2Zero,true
                         bodyTr.sizeDelta=v2TailCut
                     else
@@ -412,8 +436,8 @@ local function installKeyBridgeLnCut()
                         bodyTr.sizeDelta=e.cachedSdVec
                     end
                     local bodyShift=cutUnits*e.bodyPivotY
-                    if bodyShift>0.001 then
-                        if e.bodyZero and noteSy==1 and abs(e.bodyPivotY-0.5)<0.001 and v2BodyHalfCut then
+                    if abs(bodyShift)>0.001 then
+                        if e.bodyZero and cutUnits==baseCut and abs(e.bodyPivotY-0.5)<0.001 and v2BodyHalfCut then
                             rec.bodyPos,rec.hasBodyPos=v2Zero,true
                             bodyTr.anchoredPosition=v2BodyHalfCut
                         else
@@ -431,7 +455,7 @@ local function installKeyBridgeLnCut()
                         rec.syncUi=true
                     end
                     if tailTr and tailSr then
-                        if e.tailZero and noteSy==1 and v2TailCut then
+                        if e.tailZero and cutUnits==baseCut and v2TailCut then
                             rec.tailPos,rec.hasTailPos=v2Zero,true
                             tailTr.anchoredPosition=v2TailCut
                         else

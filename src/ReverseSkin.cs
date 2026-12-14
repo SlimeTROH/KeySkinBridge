@@ -66,7 +66,7 @@ namespace KeySkin
                 default:return Math.Abs(actual-v)<=.00001;
             }
         }
-        bool MatchesLane(VMsg m,int lane)=>m.All(4).Where(c=>c.I(1)==1).All(c=>Compare(c,lane));
+        static bool MatchesLane(VMsg m,int lane)=>m.All(4).Where(c=>c.I(1)==1).All(c=>Compare(c,lane));
         bool Enabled(VMsg m)
         {
             if(m.M(3).I(6)!=0) return false;
@@ -97,22 +97,8 @@ namespace KeySkin
             archive=source;root=Archive.Dir(entry);Width=Height*aspect;Compensation=compensation;
             var skin=parsed??new VMsg(archive.Read(entry,16<<20));
             Meta=skin.M(1);
-            if(Meta.I(5)!=0 || Meta.Has(8) || Meta.Has(9))
-                throw new InvalidDataException("仅支持 Key 模式，当前 V 皮肤的模式编号为 "+Meta.I(5)+"。");
             KeyMeta=Meta.M(7);
-            Keys=KeyMeta.I(4);
-            if(Keys==0)
-            {
-                var json=Archive.Resolve(root,"info.json");
-                if(archive.HasOwn(json))
-                {
-                    var info=archive.Info(json);
-                    if(info.TryGetValue("mode",out var mode) && Convert.ToInt32(mode)!=0)
-                        throw new InvalidDataException("只支持 Key 模式。");
-                    if(info.TryGetValue("key",out var value)) Keys=Convert.ToInt32(value);
-                }
-            }
-            if(Keys<3||Keys>10) throw new InvalidDataException("V 皮肤没有可用的 3K 至 10K 键数。");
+            Keys=archive.VKeyCount(entry,Meta);
             Scale=KeyMeta.N(5);
             if(Scale<=0) { Scale=1;Warn("皮肤未记录轨道缩放，按 100% 计算。"); }
             Scale=ClampV(Scale,.01,8);
@@ -319,7 +305,7 @@ namespace KeySkin
             if(!Regex.IsMatch(text,@"(?i)(?<!\d)"+Keys+@"k\b")) text+=" ["+Keys+"K]";
             return text;
         }
-        void Save(string output,Action<string> log,Conversion.Result result)
+        void Save(string output,Action<string> log,Conversion.Result result,int? hands=null)
         {
             string title=Title(Path.GetFileNameWithoutExtension(archive.Filename));
             string name=Regex.Replace(title,@"[<>:""/\\|?*\x00-\x1f]","_").Trim(' ','.');
@@ -408,6 +394,11 @@ namespace KeySkin
                     var parsed=new Mui(check,"script-key-"+Keys+"K.mui",Keys,Width/Height);
                     if(!parsed.Parts.ContainsKey("note-1")) throw new InvalidDataException("旧版入口复读失败。");
                 }
+                if(hands<100)
+                {
+                    result.Files.AddRange(SmallHands.Legacy(tmp,output,log,Width/Height,hands.Value,null,name).Files);
+                    return;
+                }
                 var target=Conversion.Commit(tmp,output,name,".msz");
                 result.Files.Add(target);
                 foreach(var w in warnings) log("     · "+w);
@@ -463,19 +454,18 @@ namespace KeySkin
             int rejected=0; string lastReason=null;
             using(var archive=new Archive(path,null,true))
             {
-                var entries=archive.Names.Where(n=>Path.GetFileName(n).Equals("info.asm",StringComparison.OrdinalIgnoreCase)).ToArray();
+                var entries=archive.VEntries();
                 if(entries.Length==0) throw new InvalidDataException("没有找到 V 皮肤布局 info.asm。");
-                if(archive.HasOwn("info.asm")) entries=new[]{"info.asm"};
                 foreach(string entry in entries)
                 {
-                    if(!IsStraightTrackV(archive,entry,out string reason))
-                    {
-                        rejected++; lastReason=reason;
-                        if(entries.Length>1) { ++result.Failed; log("  跳过  "+entry+"："+reason); }
-                        continue;
-                    }
                     try
                     {
+                        if(!IsStraightTrackV(archive,entry,out string reason))
+                        {
+                            rejected++; lastReason=reason;
+                            if(entries.Length>1) { ++result.Failed; log("  跳过  "+entry+"："+reason); }
+                            continue;
+                        }
                         var rev=new ReverseSkin(archive,entry,aspect,compensation,for4xRuntime:false);
                         if(string.IsNullOrEmpty(firstTitle)) firstTitle=SafeLine(rev.Meta.S(1));
                         if(string.IsNullOrEmpty(firstCreator)) firstCreator=SafeLine(rev.Meta.S(3));
@@ -490,19 +480,18 @@ namespace KeySkin
                 throw new InvalidDataException(lastReason??"当前仅支持 2D 直轨皮肤转为 osu!mania。");
             return result;
         }
-        public static Conversion.Result ConvertPackage(string input,string output,Action<string> log,double aspect,double compensation,double? lnCutPx=null)
+        public static Conversion.Result ConvertPackage(string input,string output,Action<string> log,double aspect,double compensation,double? lnCutPx=null,int? hands=null)
         {
             string path=Path.GetFullPath(input);
             if(File.Exists(path) && Path.GetFileName(path).Equals("info.asm",StringComparison.OrdinalIgnoreCase)) path=Path.GetDirectoryName(path);
             var result=new Conversion.Result();
             using(var archive=new Archive(path,null,true))
             {
-                var entries=archive.Names.Where(n=>Path.GetFileName(n).Equals("info.asm",StringComparison.OrdinalIgnoreCase)).ToArray();
+                var entries=archive.VEntries();
                 if(entries.Length==0) throw new InvalidDataException("没有找到 V 皮肤布局 info.asm。");
-                if(archive.HasOwn("info.asm")) entries=new[]{"info.asm"};
                 foreach(string entry in entries)
                 {
-                    try { new ReverseSkin(archive,entry,aspect,compensation,for4xRuntime:true,lnCutPx:lnCutPx).Save(Path.GetFullPath(output),log,result); }
+                    try { new ReverseSkin(archive,entry,aspect,compensation,for4xRuntime:true,lnCutPx:lnCutPx).Save(Path.GetFullPath(output),log,result,hands); }
                     catch(Exception e) when(entries.Length>1 && !(e is OutOfMemoryException))
                     { ++result.Failed;log("  失败  "+entry+"　"+e.Message); }
                 }

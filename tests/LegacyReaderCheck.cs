@@ -86,6 +86,63 @@ _unreachable
                 Check(w.Parts.ContainsKey("_fallback") && w.Parts.ContainsKey("_wide") && !w.Parts.ContainsKey("_narrow")&&!w.Parts.ContainsKey("_unreachable"),"wide branch");
             }
         } finally { File.Delete(file); }
+        // Compare real MUI expressions after loading the same output at
+        // different device ratios. Overrides must also be indented for 4.3.7.
+        string original=Path.GetTempFileName(),scaled=null;
+        try
+        {
+            using(var f=File.Open(original,FileMode.Create))
+            using(var z=new ZipArchive(f,ZipArchiveMode.Create))
+                Write(z,"script-key-4K.mui",@"@unit 720
+score-combo
+    frame=font/0-9
+    fsize=64
+    pos=50%,480
+    pos2=0.8px,0
+score-acc
+    fsize=40
+    pos=80%,600
+score-score
+    fsize=32
+    pos=100%-30,640
+judge-1
+    type=3
+    pos=50%,540
+    size=360,96
+note-1
+    pos=160,720
+    pos2=160,60
+    size=320,48
+    size2=320,48
+touch
+    type=1
+    rect=0,0,25%,360");
+            foreach(int pct in new[]{40,50,80,95})
+            {
+                scaled=SmallHands.Legacy(original,Path.GetDirectoryName(original),_=>{},16d/9,pct,null,Guid.NewGuid().ToString("N")).Files.Single();
+                using(var a=new Archive(scaled))
+                foreach(double ratio in new[]{4d/3,16d/10,16d/9,21d/9})
+                {
+                    var d=new Mui(a,a.EntryPoints(ratio)[4],4,ratio);
+                    double zoom=Math.Min(1,ratio/(16d/9))*pct/100;
+                    Eq(d.LocalCoord(d.Parts["score-combo"],"fsize",false),64*zoom,"combo size");
+                    Eq(d.LocalCoord(d.Parts["score-combo"],"pos2",true)*d.SourceWidth/1280,.8,"spacing factor");
+                    Check(!d.Parts["score-combo"].Props.ContainsKey("size"),"bitmap size overrides font");
+                    Eq(d.LocalCoord(d.Parts["score-acc"],"fsize",false),40*zoom,"acc size");
+                    Eq(d.LocalCoord(d.Parts["score-score"],"fsize",false),32*zoom,"score size");
+                    Eq(d.LocalCoord(d.Parts["judge-1"],"size",true)*d.SourceWidth/1280,360*zoom,"judge width");
+                    Eq(d.LocalCoord(d.Parts["judge-1"],"size",false),96*zoom,"judge height");
+                    Eq(d.LocalCoord(d.Parts["note-1"],"pos2",false),360-300*zoom,"judge line");
+                    Eq(d.LocalCoord(d.Parts["_kb_mask1"],"size",true)*d.SourceWidth/1280,d.SourceWidth/2-640*zoom,"left matte");
+                    Eq(d.LocalCoord(d.Parts["_kb_mask4"],"size",false),360-360*zoom,"top matte");
+                    var r=d.Parts["touch"].Get("rect").Split(',');
+                    Eq(Measure.Eval(r[2],1,d.SourceWidth,d.SourceWidth),320*zoom,"touch width");
+                    Check(a.Names.Where(f=>f.Contains("-view-")).All(f=>a.Text(f).Split('\n').All(l=>!l.Contains("=") || l.StartsWith("    "))),"native property indentation");
+                }
+                File.Delete(scaled);scaled=null;
+            }
+        }
+        finally { File.Delete(original);if(scaled!=null)File.Delete(scaled); }
         int count=0;
         foreach(string path in args)
         using(var a=new Archive(path)) {

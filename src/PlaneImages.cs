@@ -14,6 +14,17 @@ namespace KeySkin
         // would still misplace art between the far and near ends of the track.
         public void ProjectVisual(Visual v,Module m,LegacyCamera camera,double skewX,double skewY,double sourceWidth)
         {
+            Rasterize(v,m,camera,skewX,skewY,sourceWidth,this);
+        }
+
+        // A V preview needs one projected frame and no export atlas or animation.
+        internal static void ProjectFrame(Visual v, Module m, LegacyCamera camera, double sourceWidth)
+        {
+            Rasterize(v,m,camera,0,0,sourceWidth,null);
+        }
+
+        static void Rasterize(Visual v,Module m,LegacyCamera camera,double skewX,double skewY,double sourceWidth,Images atlas)
+        {
             var pic=v.Picture;
             if(pic==null || v.W<=0 || v.H<=0) return;
             double w=v.W*Mui.Width/100,h=v.H*Mui.Height/100;
@@ -91,24 +102,25 @@ namespace KeySkin
                             Marshal.Copy(row,0,IntPtr.Add(writer.Scan0,writer.Stride*j),row.Length);
                         }
                     } finally { result.UnlockBits(writer); }
-                    var baked=new Picture {File="plane_"+(++serial)+".png",Width=width,Height=height,Bytes=Encode(result)};
+                    var baked=new Picture {File=atlas==null?src.File:"plane_"+(++atlas.serial)+".png",Width=width,Height=height,Bytes=Encode(result)};
                     transformed.Add(src.Bytes,baked); return baked;
                 }
             };
-            if(v.Series==null) { v.Picture=convert(pic); output[v.Picture.File]=v.Picture; }
+            if (atlas==null) v.Picture=convert(pic);
+            else if(v.Series==null) { v.Picture=convert(pic); atlas.output[v.Picture.File]=v.Picture; }
             else
             {
                 string key=string.Join("|",v.Series.Prefix,v.Start,v.Count,m.Rotate,x0,y0,ox,oy,w,h,skewX,skewY,v.FlipX,v.FlipY);
-                if(!projectedSeries.TryGetValue(key,out var sequence))
+                if(!atlas.projectedSeries.TryGetValue(key,out var sequence))
                 {
-                    sequence=new Series {Prefix="plane_s"+(++serial)+"-",Start=v.Start,Playback=v.Series.Playback};
+                    sequence=new Series {Prefix="plane_s"+(++atlas.serial)+"-",Start=v.Start,Playback=v.Series.Playback};
                     for(int i=0;i<v.Count;i++)
                     {
                         var baked=convert(v.Series.Items[v.Start-v.Series.Start+i]);
                         var item=new Picture {File=sequence.Prefix+(v.Start+i)+".png",Width=width,Height=height,Bytes=baked.Bytes};
-                        sequence.Items.Add(item);output[item.File]=item;
+                        sequence.Items.Add(item);atlas.output[item.File]=item;
                     }
-                    projectedSeries[key]=sequence;
+                    atlas.projectedSeries[key]=sequence;
                 }
                 v.Series=sequence;v.Picture=sequence.Items[0];
             }

@@ -58,7 +58,7 @@ namespace KeySkin
             return Math.Max(.01,(lo+hi)*.5);
         }
 
-        static double NoteMultiplier(VMsg image)
+        internal static double NoteMultiplier(VMsg image)
         {
             // bgo.ApplyNoteWithFix 0x37480F: only 0.5 through 3 are accepted.
             double n=image==null?1:image.N(7,1);
@@ -93,7 +93,7 @@ namespace KeySkin
             return "";
         }
 
-        static IEnumerable<string> NoteList(string text)
+        internal static IEnumerable<string> NoteList(string text)
         {
             text=text.Trim();
             if(text.Length<2 || text[0]!='{' || text[text.Length-1]!='}') yield break;
@@ -115,7 +115,7 @@ namespace KeySkin
             if(start<text.Length-1) yield return text.Substring(start,text.Length-1-start).Trim();
         }
 
-        static double[] NoteNumbers(string raw,int count)
+        internal static double[] NoteNumbers(string raw,int count)
         {
             var split=NoteList(raw).Take(count).ToArray();
             if(split.Length!=count) return null;
@@ -352,7 +352,7 @@ namespace KeySkin
             }
         }
 
-        static VMsg[] NoteImages(VMsg m)
+        internal static VMsg[] NoteImages(VMsg m)
         {
             if(m==null) return new VMsg[0];
             // SkinModuleSubType 1 has one Image, 3/4 use Images, 6/7 use
@@ -365,7 +365,7 @@ namespace KeySkin
             return m.Has(7)?new[]{m.M(7)}:new VMsg[0];
         }
 
-        VMsg SelectNote(IEnumerable<VMsg> notes,int lane,bool hold)
+        internal static VMsg SelectNote(IEnumerable<VMsg> notes,int lane,bool hold)
         {
             // SkinNoteChoiceKey.SelectObjectType 0x34C5C0–0x34C6D8 uses the
             // first matching regular module. FourKSP and mines are separate.

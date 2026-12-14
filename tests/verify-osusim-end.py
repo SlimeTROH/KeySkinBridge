@@ -39,6 +39,71 @@ with tempfile.TemporaryDirectory() as d:
     convert(folder, "--osu-sim", "--osu-score-pos", "0,0,18", src)
     before = next(folder.glob("*.msp"))
     helpers["run_lua"](dll, script(before))
+    # Switching a generated panel from animated art to a static preset must
+    # resize the four fallback grades without accumulating old frame files.
+    art = folder / "anim.osk"
+    with zipfile.ZipFile(art, "w") as z:
+        z.writestr("skin.ini", "[Mania]\\nKeys: 4")
+        for i in range(3):
+            z.writestr(f"mania-hit300g-{i}.png", helpers["png"](width=40, height=32))
+    convert(folder/"anim", "--to", "lncut", "--osu-judge-source", art, before)
+    animated = next((folder/"anim").glob("*.msp"))
+    with zipfile.ZipFile(animated) as z:
+        assert "kb_osu_j1-2.png" in z.namelist()
+    convert(folder/"static", "--to", "lncut", "--osu-judge-preset", "otya", animated)
+    msg = helpers["message"]
+    def modules(z):
+        return [msg(b) for b in msg(z.read("info.asm"))[3]]
+    def name(m):
+        return msg(m[3][0]).get(3,[b""])[0].decode()
+    with zipfile.ZipFile(next((folder/"static").glob("*.msp"))) as z:
+        assert not any(n.startswith("kb_osu_j1-") for n in z.namelist())
+        mods = modules(z)
+        tick_names = [name(m) for m in mods if name(m).startswith("kb_hb_t")]
+        assert len(tick_names)==80 and set(tick_names)=={f"kb_hb_t{i}" for i in range(1,81)}
+        fallback, = [m for m in mods if name(m)=="kb_native_judge"]
+        images = msg(fallback[9][0])[1]
+        assert len(images)==4
+        for raw, idx in zip(images,(1,3,4,6)):
+            node, = [m for m in mods if name(m)==f"kb_osu_j{idx}"]
+            for field in (6,7):
+                assert msg(raw)[field]==msg(node[7][0])[field]
+
+    # Add native panels with missing metadata, duplicate names and an
+    # occupied generated name. Unknown fields must round-trip as well.
+    def blob(field,data):
+        assert len(data)<128
+        return bytes([field*8+2,len(data)])+data
+    def panel(label):
+        import struct
+        meta = blob(3,blob(3,label)) if label else b""
+        layout = bytes([37])+struct.pack("<f",30)+bytes([45])+struct.pack("<f",70)
+        grade = bytes([53])+struct.pack("<f",20)+bytes([61])+struct.pack("<f",10)
+        return blob(3,bytes([8,7,16,192,37])+meta+blob(6,layout)+blob(9,blob(1,grade))+bytes([120,42]))
+    convert(folder/"bare",src)
+    bare = next((folder/"bare").glob("*.msp"))
+    for count in (1,4):
+        fixture = folder/f"panel{count}.msp"
+        with zipfile.ZipFile(bare) as srczip, zipfile.ZipFile(fixture,"w") as z:
+            for n in srczip.namelist():
+                b=srczip.read(n)
+                if n=="info.asm":
+                    b+=b"".join(panel(t) for t in [b"",b"dup",b"dup",b"kb_orig_judge_1"][:count])
+                z.writestr(n,b)
+        dest=folder/f"native{count}"
+        convert(dest,"--to","lncut","--osu-judge6",fixture)
+        pack=next(dest.glob("*.msp"))
+        with zipfile.ZipFile(pack) as z:
+            mods=modules(z)
+            if count==1:
+                target, = [m for m in mods if name(m)=="kb_osu_j1"]
+                layout=msg(target[6][0])
+                assert (layout[4][0],layout[5][0])==(40,65)
+            native=[m for m in mods if m.get(15)==[42]]
+            names=[name(m) for m in native]
+            assert len(set(names))==count and all(names)
+            assert all("'"+n+"'" in script(pack).split("nativeNames = {",1)[1].split("}",1)[0] for n in names)
+    print("Fallback grade dimensions, obsolete frames and native judge aliases OK")
     convert(folder / "updated", "--to", "lncut", "--osu-sim", before)
     convert(folder / "cut", "--to", "lncut", "--ln-cut", "55", next((folder / "updated").glob("*.msp")))
     lua = script(next((folder / "cut").glob("*.msp")))

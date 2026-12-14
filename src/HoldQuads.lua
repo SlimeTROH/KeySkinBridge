@@ -55,7 +55,7 @@ do
             e.indices[k+3],e.indices[k+4],e.indices[k+5]=v+1,v+2,v+3
         end
         e.mesh:Clear()
-        e.mesh.bounds=staticBounds
+        if staticBounds then e.mesh.bounds=staticBounds end
         e.rows,e.r=rows,nil
     end
     local function create(e)
@@ -69,7 +69,7 @@ do
         local filter=e.go:AddComponent(types.filter)
         e.mesh=u.Mesh()
         e.mesh:MarkDynamic()
-        e.mesh.bounds=staticBounds
+        if staticBounds then e.mesh.bounds=staticBounds end
         filter.sharedMesh=e.mesh
         e.properties=u.MaterialPropertyBlock()
     end
@@ -157,7 +157,7 @@ do
             e.r,e.g,e.b,e.a=color.r,color.g,color.b,color.a
         end
         if e.clippedPending then
-            e.mesh.triangles=e.indices; e.mesh.bounds=staticBounds
+            e.mesh.triangles=e.indices; if staticBounds then e.mesh.bounds=staticBounds end
             e.clippedPending=false
         end
         return true
@@ -364,7 +364,7 @@ do
                 e.mesh.colors=e.colors
                 e.r,e.g,e.b,e.a=color.r,color.g,color.b,color.a
             end
-            if e.pending then e.mesh.triangles=e.indices; e.mesh.bounds=staticBounds; e.pending=false end
+            if e.pending then e.mesh.triangles=e.indices; if staticBounds then e.mesh.bounds=staticBounds end; e.pending=false end
         end
         e.activeRend=e.renderer
         e.renderer.enabled=true

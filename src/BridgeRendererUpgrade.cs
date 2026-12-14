@@ -50,7 +50,55 @@ namespace KeySkin
             return last<0 || last-start>131072 ? null : script.Substring(start,last+4-start);
         }
 
-        internal static string Upgrade(string original, int keys)
+        // Only splice an unmodified Bridge template. The 2.1.3–7 lane
+        // renderer has the same cap/quad ABI on both flat and tilted tracks.
+        static readonly string[] ShortLaneTemplates = {
+            "2af4b9b9080ae650908c2521603e72b306518d17433de499cae16747a3abdc55",
+            "c44607fbeec20450803827f96d5e5347a8b3a77a2ae0dd4d56e5af3be91729c1",
+            "bf9ada91a6a1d79bf83e96789538610ad8baa15142ea7318678a2666d98301fa"
+        };
+        static readonly string[] ShortNativeTemplates = {
+            "5a70a9e12a0eaf0807e58cbc00681c45e0f2af1d755941467fbbd9d39c4d3077",
+            "a3ade7ddafd4c08579c703ecdb3917f01674110ec57aef4f27e0d24ef047d28c"
+        };
+
+        internal static string UpgradeShortHolds(string original, ShortHolds limits)
+        {
+            if (!limits.Any) return original;
+            // Normalize the per-lane numbers introduced in 2.1.7, then
+            // fingerprint the entire code block before replacing anything.
+            string Normalize(string lua) => Regex.Replace(lua,
+                @"(?m)^    local shortHolds=\{[0-9.,{}\[\]=\-]{0,4096}\}$", "    local shortHolds={}");
+            string s=original.Replace("\r\n","\n");
+            string template=Template("LanePaths");
+            string block=Block(s,template,out int start);
+            string result;
+            if (block!=null)
+            {
+                var layout=Regex.Match(block,@"(?m)^    local paths=\{[0-9Ee.,+\-{} =a-zA-Z]{1,32768}\}\n    local plane=(?:-?\d+|false)\n    local sourceWidth,sourceHeight=[0-9.]+,720\n    local lnCutPx=[0-9.]+$");
+                if (!layout.Success) return original;
+                const string fields="    local paths={GEOMETRY_PATHS}\n    local plane=SOURCE_PLANE\n    local sourceWidth,sourceHeight=SOURCE_WIDTH,720\n    local lnCutPx=LN_CUT_PX";
+                if (!Known(Normalize(block.Replace(layout.Value,fields)),ShortLaneTemplates)) return original;
+                result=s.Substring(0,start)+limits.Apply(template.Replace(fields,layout.Value))+s.Substring(start+block.Length);
+            }
+            else
+            {
+                template=Template("LnCutStandalone");
+                string header=template.Substring(0,template.IndexOf('\n'));
+                start=s.IndexOf(header,StringComparison.Ordinal);
+                if(start<0 || start!=s.LastIndexOf(header,StringComparison.Ordinal)) return original;
+                const string end="\ninstallKeyBridgeLnCut()";
+                int last=s.IndexOf(end,start,StringComparison.Ordinal);
+                if(last<0 || last-start>131072) return original;
+                block=s.Substring(start,last+end.Length-start);
+                var cut=Regex.Match(block,@"(?m)^    local lnCutPx=([0-9.]+)$");
+                if(!cut.Success || !Known(Normalize(block.Replace(cut.Value,"    local lnCutPx=LN_CUT_PX")),ShortNativeTemplates)) return original;
+                result=s.Substring(0,start)+limits.Apply(template.Replace("LN_CUT_PX",cut.Groups[1].Value))+s.Substring(start+block.Length);
+            }
+            return original.Contains("\r\n") ? result.Replace("\n","\r\n") : result;
+        }
+
+        internal static string Upgrade(string original, int keys, ShortHolds limits)
         {
             if (keys<3 || keys>10 || !original.Contains("local legacyBodies = {}") ||
                 !original.Contains("local straight = true") || !original.Contains("notePool={}"))
@@ -78,7 +126,7 @@ namespace KeySkin
                     .Replace("    local keys="+key+"\n","    local keys=KEYCOUNT\n"),PoolTemplates))
                 return original;
 
-            string modules=lane.Replace("GEOMETRY_PATHS",geometry.Groups[1].Value)
+            string modules=limits.Apply(lane).Replace("GEOMETRY_PATHS",geometry.Groups[1].Value)
                 .Replace("SOURCE_PLANE","false").Replace("SOURCE_WIDTH",geometry.Groups[2].Value)
                 .Replace("LN_CUT_PX",geometry.Groups[3].Value)+"\n\n"+
                 hold.Replace("STRETCHED_HOLDS",rules.Groups[1].Value).Replace("KEYCOUNT",key)+"\n\n"+

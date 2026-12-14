@@ -267,11 +267,11 @@ local function installKeyBridgeOsuSim()
         xPct = 50.0, yPct = 28.0, scalePct = 100.0, bakedScale = 100.0,
         mBest = 36.0, mCool = 76.0, mGood = 110.0, halfSpan = 127.5,
         rootGo = nil, ticks = nil, head = 1, activeCount = 0,
-        posVec = nil, avgVec = nil, alphaLut = nil, gradeCol = nil,
+        posVec = nil, avgVec = nil, gradeCol = nil,
         avgRt = nil, avgCg = nil, normSum = 0.0, avgCount = 0, hasAvg = false,
         dirty = false, lastFlush = -1e9, lastIdx = 0,
         modMode = false, mBg = nil, mR = nil, mAvg = nil, mTicks = nil,
-        mBgX = 0, mBgY = 0, mRX = 0, mRY = 0, mHalfW = 160.0, mAvgDy = 13.5, mRelSc = 1.0, mAlphaLut = nil
+        mBgX = 0, mBgY = 0, mRX = 0, mRY = 0, mHalfW = 160.0, mAvgDy = 13.5, mRelSc = 1.0
     }
     local last_score_txt, last_acc_txt, last_combo_txt, last_ratio_txt = nil, nil, nil, nil
     local saved_x = {}
@@ -491,12 +491,12 @@ local function installKeyBridgeOsuSim()
                 apply_judge_mod(1.0, 0.0, 0.0)
                 judge_anim_active = false
             elseif last_osu_jr == 6 then
-                -- Classic osu!mania MISS: punchy slam 1.58 -> 1.00 + gravity drop (-3.0% screen H) + smooth fade-out
+                -- Classic osu!mania MISS: crisp slam 1.24 -> 1.00 + gravity drop + smooth fade-out
                 local sc
-                if dt < 0.130 then
-                    local u = dt / 0.130
+                if dt < 0.120 then
+                    local u = dt / 0.120
                     local e = 1.0 - (1.0 - u) * (1.0 - u)
-                    sc = 1.58 - 0.58 * e
+                    sc = 1.24 - 0.24 * e
                 else
                     sc = 1.0
                 end
@@ -509,20 +509,20 @@ local function installKeyBridgeOsuSim()
                 end
                 apply_judge_mod(sc, dy_px, al)
             else
-                -- Classic osu!mania HIT pop-in: arcade bounce-in + upward float + crisp hold + smooth dissolve
-                local peak = (last_osu_jr == 1) and 1.34 or ((last_osu_jr == 2) and 1.26 or 1.20)
+                -- Classic osu!mania HIT pop-in: crisp bounce 0.84 -> peak -> 1.00 hold -> dissolve
+                local peak = (last_osu_jr == 1) and 1.16 or ((last_osu_jr == 2) and 1.12 or 1.08)
                 local sc, dy_px, al
-                if dt < 0.055 then
-                    local u = dt / 0.055
+                if dt < 0.050 then
+                    local u = dt / 0.050
                     local e = 1.0 - (1.0 - u) * (1.0 - u)
-                    sc = 0.62 + (peak - 0.62) * e
-                    dy_px = -15.0 + 21.0 * e
+                    sc = 0.84 + (peak - 0.84) * e
+                    dy_px = -8.0 + 11.0 * e
                     al = 1.0
-                elseif dt < 0.155 then
-                    local u = (dt - 0.055) / 0.100
+                elseif dt < 0.140 then
+                    local u = (dt - 0.050) / 0.090
                     local e = 1.0 - (1.0 - u) * (1.0 - u)
                     sc = peak + (1.0 - peak) * e
-                    dy_px = 6.0 * (1.0 - e)
+                    dy_px = 3.0 * (1.0 - e)
                     al = 1.0
                 elseif dt < 0.250 then
                     sc, dy_px, al = 1.0, 0.0, 1.0
@@ -825,16 +825,16 @@ local function installKeyBridgeOsuSim()
                 end
             end
         end)
-        hb.ticks, hb.posVec, hb.avgVec, hb.alphaLut, hb.gradeCol = nil, nil, nil, nil, nil
+        hb.ticks, hb.posVec, hb.avgVec, hb.gradeCol = nil, nil, nil, nil
         hb.avgRt, hb.avgCg, hb.lastMean = nil, nil, nil
         hb.head, hb.activeCount, hb.normSum, hb.avgCount, hb.hasAvg = 1, 0, 0.0, 0, false
-        hb.dirty, hb.lastFlush, hb.lastIdx = false, -1e9, 0
+        hb.dirty, hb.lastFlush, hb.lastIdx, hb.fading = false, -1e9, 0, false
     end
 
     local function reset_hit_bar()
         hb.lastMean=nil
         hb.head, hb.activeCount, hb.normSum, hb.avgCount, hb.hasAvg = 1, 0, 0.0, 0, false
-        hb.dirty, hb.lastFlush, hb.lastIdx = false, -1e9, 0
+        hb.dirty, hb.lastFlush, hb.lastIdx, hb.fading = false, -1e9, 0, false
         if hb.ticks then
             for i = 1, #hb.ticks do
                 local t = hb.ticks[i]
@@ -958,20 +958,16 @@ local function installKeyBridgeOsuSim()
             hb.posVec = U.Vector2(0, 0)
             hb.avgVec = U.Vector2(0, 12.5)
 
-            -- Pre-baked rank-decay opacity curve for an 80-hit FIFO queue (osu!-style density clustering):
-            -- Rank 0 (latest hit) flashes bright; older ticks stay semi-transparent and naturally stack brighter where hits cluster!
             local Q_CAP = 80
-            local alphaLut = { [0] = 0.86, [1] = 0.62, [2] = 0.48 }
-            for r = 3, Q_CAP - 1 do
-                local u = 1.0 - (r - 3) / (Q_CAP - 4)
-                alphaLut[r] = 0.06 + 0.34 * (u ^ 1.4)
-            end
-            hb.alphaLut = alphaLut
-
-            -- Pre-allocated 80-hit FIFO ring buffer (tall 2.4x20 needles; uses float CanvasGroup.alpha -> ZERO Color boxing!)
+            -- One shared glow sprite. Keep the narrow needle if a client cannot expose the sprite cache.
+            local okGlow,glow=pcall(function()
+                return CS.Malody.Scene.Play.Skin.SkinRuntime.instance:GetSprite("kb_hb_tick.png",false)
+            end)
+            if not okGlow then glow=nil end
             local ticks = {}
             for i = 1, Q_CAP do
-                local tgo, trt, timg = add_rect("T" .. i, barGo.transform, 2.4, 20, 0, 0, hb.gradeCol[1])
+                local tgo, trt, timg = add_rect("T" .. i, barGo.transform, glow and 24 or 2.4, glow and 36 or 20, 0, 0, hb.gradeCol[1])
+                if glow then timg.sprite=glow end
                 local tcg = tgo:AddComponent(cgType)
                 tcg.alpha = 0
                 tcg.blocksRaycasts = false
@@ -999,7 +995,7 @@ local function installKeyBridgeOsuSim()
         end
 
         -- Pure official-API mobile fallback (iOS / Android when CS Canvas is unavailable or IL2CPP-stripped):
-        -- Drives kb_hb_bg + 20 FIFO kb_hb_t1..20 needles + kb_hb_avg diamond using only SkinModuleBase.X/Y/Scale/Alpha!
+        -- Reuse the packaged tick modules and average marker when Canvas is unavailable.
         if (not hb.rootGo) and hb.mBg and hb.mTicks and #hb.mTicks > 0 then
             hb.modMode = true
             hb.halfSpan = hb.malodyMode and max(1.0, hb.mGood) or max(1.0, W.meh)
@@ -1015,12 +1011,6 @@ local function installKeyBridgeOsuSim()
             local rawDy = (hb.mRY or hb.mBgY) - hb.mBgY
             hb.mAvgDy = (abs(rawDy) >= 1.0) and (rawDy * relSc) or (13.5 * clamp(hb.scalePct, 40, 250) * 0.01)
             local mcap = #hb.mTicks
-            local aLut = { [0] = 90, [1] = 68, [2] = 54 }
-            for r = 3, mcap - 1 do
-                local u = (mcap > 4) and (1.0 - (r - 3) / (mcap - 4)) or 0
-                aLut[r] = 10 + 34 * (u ^ 1.3)
-            end
-            hb.mAlphaLut = aLut
             for i = 1, mcap do
                 local t = hb.mTicks[i]
                 t.alive = false; t.la = 0; t.norm = 0; t.inAvg = false
@@ -1041,36 +1031,57 @@ local function installKeyBridgeOsuSim()
         end
     end
 
+    -- Decay only the live suffix of the ring. After the last visible hit
+    -- Update goes idle again. Never allocate or poll the Unity clock per tick.
+    -- All hits in a chord get the same lifetime. Time is already divided
+    -- by the speed mod. Keep full brightness for 1.2 s, fade for 2.8 s.
+    local function fade_ticks(pool, now, mobile)
+        local p,cap=hb.lastIdx,#pool
+        local peak=mobile and 100 or 1
+        local step=peak*0.035
+        for _=1,hb.activeCount do
+            local t=pool[p]
+            if not t.born or t.born>now then t.born=now end
+            local age=now-t.born
+            local a=age<=1200 and peak or max(0,(4000-age)/2800)*peak
+            if abs(a-t.la)>=step or (a==0 and t.la~=0) then
+                t.la=a
+                if mobile then
+                    if t.mod then t.mod.Alpha=floor(a+0.5) end
+                else t.cg.alpha=a end
+            end
+            if age>=4000 then
+                if t.inAvg then
+                    hb.normSum=hb.normSum-t.norm
+                    hb.avgCount=hb.avgCount-1
+                    t.inAvg=false
+                end
+                t.alive=false
+                hb.activeCount=hb.activeCount-1
+            end
+            p=p-1
+            if p<1 then p=cap end
+        end
+        if hb.activeCount==0 then hb.normSum=0 end
+        hb.dirty=hb.activeCount>0
+        hb.fading=hb.dirty
+    end
+
     local function flush_hit_bar(now_ms, force)
         if not hb.dirty then return end
-        if (not force) and now_ms and now_ms>=hb.lastFlush and (now_ms - hb.lastFlush) < 16.0 then return end
+        if (not force) and now_ms and now_ms>=hb.lastFlush and (now_ms - hb.lastFlush) < (hb.fading and 33 or 16) then return end
         hb.dirty = false
         if now_ms then hb.lastFlush = now_ms end
         local idx = hb.lastIdx
         local ticks = hb.ticks
         if hb.rootGo and ticks and idx > 0 then
-            local cap = #ticks
-            local aLut = hb.alphaLut
-            local cnt = hb.activeCount
-            local p = idx
-            for r = 0, cnt - 1 do
-                if r > 0 then
-                    local tk = ticks[p]
-                    local a = aLut[r]
-                    if abs(a - tk.la) >= 0.035 then
-                        tk.la = a
-                        tk.cg.alpha = a
-                    end
-                end
-                p = p - 1
-                if p < 1 then p = cap end
-            end
+            fade_ticks(ticks,now_ms or 0,false)
             if hb.avgCount > 0 then
                 if not hb.hasAvg then
                     hb.hasAvg = true
                     if hb.avgCg then hb.avgCg.alpha = 0.95 end
                 end
-                local ai = floor((hb.normSum / hb.avgCount) * 160 + 0.5)
+                local ai = hb.normSum / hb.avgCount * 160
                 if ai < -160 then ai = -160 elseif ai > 160 then ai = 160 end
                 if hb.avgRt and hb.lastMean~=ai then
                     hb.avgVec.x=ai
@@ -1083,22 +1094,7 @@ local function installKeyBridgeOsuSim()
             end
         elseif hb.modMode and hb.mTicks and #hb.mTicks > 0 and idx > 0 then
             local mticks = hb.mTicks
-            local cap = #mticks
-            local aLut = hb.mAlphaLut
-            local cnt = hb.activeCount
-            local p = idx
-            for r = 0, cnt - 1 do
-                if r > 0 then
-                    local tk = mticks[p]
-                    local a = aLut[r]
-                    if tk.mod and abs(a - tk.la) >= 3.5 then
-                        tk.la = a
-                        tk.mod.Alpha = floor(a + 0.5)
-                    end
-                end
-                p = p - 1
-                if p < 1 then p = cap end
-            end
+            fade_ticks(mticks,now_ms or 0,true)
             if hb.avgCount > 0 and hb.mAvg then
                 local meanNorm = clamp(hb.normSum / hb.avgCount, -1.0, 1.0)
                 if hb.lastMean~=meanNorm then
@@ -1124,7 +1120,7 @@ local function installKeyBridgeOsuSim()
         local maxAvgGrade = hb.malodyMode and 3 or 5
         local ticks = hb.ticks
         if hb.rootGo and ticks and hb.gradeCol and hb.gradeCol[jr] then
-            local bi = floor(norm * 160 + 0.5)
+            local bi = norm * 160
             if bi < -160 then bi = -160 elseif bi > 160 then bi = 160 end
 
             local cap = #ticks
@@ -1158,8 +1154,9 @@ local function installKeyBridgeOsuSim()
                 t.norm = 0
                 t.inAvg = false
             end
+            t.born=nil
             hb.lastIdx = idx
-            hb.dirty = true
+            hb.dirty,hb.fading = true,false
         elseif hb.modMode and hb.mTicks and #hb.mTicks > 0 then
             local mticks = hb.mTicks
             local cap = #mticks
@@ -1189,8 +1186,9 @@ local function installKeyBridgeOsuSim()
                 t.norm = 0
                 t.inAvg = false
             end
+            t.born=nil
             hb.lastIdx = idx
-            hb.dirty = true
+            hb.dirty,hb.fading = true,false
         end
     end
 
@@ -1669,9 +1667,10 @@ local function installKeyBridgeOsuSim()
                 else
                     local eff_tail_off = (release_off_real ~= nil) and release_off_real or W_OKP
                     fjr = judge_v1_ln(obj_head_off[idx] or 0, eff_tail_off, true)
-                    if release_off_real ~= nil and fjr <= 5 then push_hit_bar(release_off_real, fjr) end
                 end
             end
+            -- A real release after a regrip also has timing information.
+            if release_off_real ~= nil and fjr <= 5 then push_hit_bar(release_off_real, fjr) end
             local seg_ticks = v1tk.seg[idx] or 0
             v1tk.seg[idx] = nil
             local skip_inc = (fjr <= 5) and (
@@ -2080,12 +2079,12 @@ local function installKeyBridgeOsuSim()
         if hb.mAvg then
             pcall(function() hb.mAvg.Alpha = 0; hb.mAvg.X = -5000 end)
         end
-        for i = 1, 20 do
+        -- Stop at the last packaged slot, including earlier 20-slot skins.
+        for i = 1, 80 do
             local tm = Module:Find("kb_hb_t" .. i)
-            if tm then
-                pcall(function() tm.Alpha = 0; tm.X = -5000 end)
-                hb.mTicks[#hb.mTicks + 1] = { mod = tm, alive = false, la = 0, norm = 0, inAvg = false }
-            end
+            if not tm then break end
+            pcall(function() tm.Alpha = 0; tm.X = -5000 end)
+            hb.mTicks[i] = { mod = tm, alive = false, la = 0, norm = 0, inAvg = false }
         end
 
         active = get_bool_var("Osu 实时显示 (Acc/Score)", true)
@@ -2257,12 +2256,14 @@ local function installKeyBridgeOsuSim()
         end
         if r < 1 or r > 4 then return end
         local off = e:Offset() or 0
-        local jr
+        local jr, bar_off = nil, off
         if nt == 1 then
             jr = judge_from_hit_event(r, off, nt, is_score_v2, 1.0)
         elseif nt == 2 then
             local eff_it = (input_type == 0) and ((lane[1] == 0) and 1 or 3) or input_type
             if is_score_v2 then
+                -- The 1.5x release window occupies the same strip as a press.
+                if eff_it==3 then bar_off=off/1.5 end
                 if eff_it == 1 and r >= 1 and r <= 3 then
                     jr = judge_from_hit_event(r, off, nt, true, 1.0)
                     lane[1],lane[2],lane[3],lane[4] = 1, 0, false, false
@@ -2295,17 +2296,18 @@ local function installKeyBridgeOsuSim()
                     if off > W.miss then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, true, false
                     elseif -off > W.ok then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, false, false
                     else lane[1],lane[2],lane[3],lane[4] = 1, off, false, true end
-                    if head_jr and head_jr <= 5 then set_osu_combo(osu_combo + 1)
+                    if head_jr and head_jr <= 5 then push_hit_bar(off,head_jr); set_osu_combo(osu_combo + 1)
                     elseif head_jr == 6 and (not ln_state[hitx][3]) then set_osu_combo(0) end
                 elseif eff_it == 1 and r == 4 then
                     if lane[1] == 1 then
+                        bar_off=nil -- timeout, no release timestamp
                         jr = judge_v1_ln(lane[2], W_OKP, lane[4]); lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                     else
                         local head_jr = judge_from_hit_event(r, off, nt, false, 1.0)
                         if off < 0 then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, false, false
                         elseif off > W.miss then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, true, false
                         else lane[1],lane[2],lane[3],lane[4] = 1, off, false, true end
-                        if head_jr and head_jr <= 5 then set_osu_combo(osu_combo + 1)
+                        if head_jr and head_jr <= 5 then push_hit_bar(off,head_jr); set_osu_combo(osu_combo + 1)
                         elseif head_jr == 6 and (not ln_state[hitx][3]) then set_osu_combo(0) end
                     end
                 elseif eff_it == 3 and r >= 1 and r <= 3 then
@@ -2322,7 +2324,7 @@ local function installKeyBridgeOsuSim()
             end
         end
         if jr then
-            if jr <= 5 then push_hit_bar(off, jr) end
+            if jr <= 5 and bar_off then push_hit_bar(bar_off, jr) end
             apply_grade(jr, false)
         end
     end
@@ -2357,7 +2359,11 @@ local function installKeyBridgeOsuSim()
         if use_independent_engine then
             local col = i:HitX()
             if col and col >= 1 then
-                local raw_ms = Game:Time()
+                local frame_ms = Game:Time()
+                -- V timestamps input before dispatch. Sampling the dispatch frame
+                -- quantizes chords to the frame period, particularly on tablets.
+                local event_ms = i.Time and i:Time()
+                local raw_ms = type(event_ms) == 'number' and abs(event_ms-frame_ms) <= 260 and event_ms or frame_ms
                 if typ == 1 then mob.pressRaw[col] = raw_ms end
                 local now_ms = raw_ms + mob.clockBias
                 ind_advance(now_ms)
@@ -2444,6 +2450,7 @@ local function installKeyBridgeOsuSim()
 
     function OnFinish(...)
         pcall(spawn_result_card)
+        if active then pcall(flush_hud,true) end
         active = false
         hb.barOnly = false
         hb.malodyMode = false

@@ -39,7 +39,9 @@ def instrument(src,name,independent):
         patch('if hb.dirty then flush_hit_bar(now_real, false) end','if hb.dirty then flush_hit_bar(now_real, false) end;KB.add(14,tt);tt=KB.t()')
         patch('tick_visual_anim(now_real, false) end','tick_visual_anim(now_real, false) end;KB.add(7,tt)')
         src=prefix+src
-    patch("                collectgarbage('step',12)","                local tt=KB.t();collectgarbage('step',12);KB.add(10,tt)",False)
+    for step in (12, 32):
+        call = f"collectgarbage('step',{step})"
+        patch(f"                {call}", f"                local tt=KB.t();{call};KB.add(10,tt)", False)
     for period, step in ((8, 16), (16, 8)):
         call = f"collectgarbage('step',{step})"
         patch(f"if gcTick>={period} then gcTick=0; {call} end",

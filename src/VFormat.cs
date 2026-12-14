@@ -81,7 +81,7 @@ namespace KeySkin
             return p;
         }
     }
-    internal enum Usage { Note=1, Pause=2, Skip=3, HP=4, Progress=5, Judge=7, Bar=9, Touch=10, ScriptVar=98, Custom=99 }
+    internal enum Usage { Note=1, Pause=2, Skip=3, HP=4, Progress=5, Cover=6, Judge=7, Bar=9, Touch=10, ScriptVar=98, Custom=99 }
     internal enum Kind { Hold=6, Tap=7, TouchRect=4500, Bar=4600, VarString=4701, VarBool=4702, Judgment=4800, Fill=4900, Image=5000, Text=5001, Frames=5002, Number=5003, Color=5004, Video=5005 }
     internal enum Layer { Background=1, TrackBelow=2, TrackAbove=3, Foreground=4 }
     internal sealed class Module
@@ -167,10 +167,12 @@ namespace KeySkin
         readonly HashSet<string> scriptImages=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public int LegacyAngle;
         public bool SourceThreeD;
+        public readonly ShortHolds ShortHolds = new ShortHolds();
         public double LnCutPx;
         public double DetectedSourceLnCut;
         public bool EnableOsuSim;
-        public bool UsesScript => TouchShapes.Count>0 || ScriptMotions.Count>0 || UsesLayoutScript || TimingIndicators.Count>0 || StaticJudges.Count>0 || DotGauges.Count>0 || FillGauges.Count>0 || LnCutPx>0.5 || EnableOsuSim;
+        public int? Hands;
+        public bool UsesScript => Hands<100 || TouchShapes.Count>0 || ScriptMotions.Count>0 || UsesLayoutScript || TimingIndicators.Count>0 || StaticJudges.Count>0 || DotGauges.Count>0 || FillGauges.Count>0 || LnCutPx>0.5 || EnableOsuSim;
         public int Feature => (UsesScript?3:1) | (EnableOsuSim?4:0);
         public const string ScriptName="key-skin.lua";
         public string LuaImage(Picture picture)
@@ -189,6 +191,14 @@ namespace KeySkin
             using(var reader=new StreamReader(stream,Encoding.UTF8))
                 return reader.ReadToEnd();
         }
+        // Larger Key pools create enough short-lived xLua wrappers that a
+        // 12 KiB step falls behind on dense charts. Keep the smaller budget
+        // on ordinary 3K–6K layouts. No full collections during play.
+        internal static string CleanupStep(int keys) =>
+            keys >= 7 ? "collectgarbage('step',32)" : "collectgarbage('step',12)";
+        internal static string SceneCleanup(int keys) =>
+            ReadScript("SceneCleanup.lua").Replace("CLEANUP_STEP", CleanupStep(keys));
+
         public string CreateScript()
         {
             var scripts=new List<string>();
@@ -201,11 +211,11 @@ namespace KeySkin
                     .Replace("NATIVE_STRETCH",string.Join(",",NativeStretch.Select(i=>"["+i+"]=true")))
                     .Replace("HOLD_SLICES",string.Join(",",SlicedHolds))
                     .Replace("LEGACY_HOLD_BODIES",string.Join(",",LegacyHoldBodies)));
-            if(NativeNotes && (LnCutPx>0.5 || EnableOsuSim)) scripts.Add(ReadScript("LnCutStandalone.lua")
+            if(NativeNotes && (LnCutPx>0.5 || EnableOsuSim)) scripts.Add(ShortHolds.Apply(ReadScript("LnCutStandalone.lua"))
                     .Replace("LN_CUT_PX",LnCutPx.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture)));
             if(TouchShapes.Count>0) scripts.Add(ReadScript("TouchShapes.lua").Replace("SHAPES",string.Join(",\n",TouchShapes)));
             if(MixedTouchCount>1) scripts.Add(ReadScript("MixedTouch.lua").Replace("TOUCH_COUNT",MixedTouchCount.ToString()));
-            if(CustomLanePaths!=null) scripts.Add(ReadScript("LanePaths.lua").Replace("GEOMETRY_PATHS",CustomLanePaths)
+            if(CustomLanePaths!=null) scripts.Add(ShortHolds.Apply(ReadScript("LanePaths.lua")).Replace("GEOMETRY_PATHS",CustomLanePaths)
                 .Replace("SOURCE_WIDTH",SourceWidth.ToString("R",System.Globalization.CultureInfo.InvariantCulture))
                 .Replace("SOURCE_PLANE",SourceThreeD?LegacyAngle.ToString():"false")
                 .Replace("LN_CUT_PX",LnCutPx.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture)));
@@ -239,8 +249,9 @@ namespace KeySkin
             var screenModules=Modules.Where(m=>m.ScreenBlend).Select(m=>Motion.LuaText(m.Name)).ToList();
             if(screenModules.Count>0) scripts.Add(ReadScript("ScreenBlend.lua").Replace("SCREEN_MODULES",string.Join(",",screenModules)));
             if(EnableOsuSim) scripts.Add(OsuSim.BuildLuaBlock(Modules.Where(m => m.Usage==Usage.Judge).Select(m => m.Name),Modules));
-            scripts.Add(ReadScript("SceneCleanup.lua"));
-            return string.Join("\n",scripts);
+            scripts.Add(SceneCleanup(Keys));
+            string code=string.Join("\n",scripts);
+            return Hands<100?SmallHands.Install(code,new VMsg(Encode().ToArray()),Hands.Value,SourceWidth/Mui.Height,Keys):code;
         }
         public Pb Encode()
         {

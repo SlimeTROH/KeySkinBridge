@@ -65,8 +65,8 @@ engine = r"""
         CS=nil; use_independent_engine=false; active=true
         reset_state()
         node_score,node_acc,node_combo=proxy,proxy,proxy
-        hb.modMode=true; hb.mTicks={}; hb.mAlphaLut={}; hb.mAvg=proxy
-        for i=1,20 do hb.mTicks[i]={mod=proxy,la=0}; hb.mAlphaLut[i]=100-4*i end
+        hb.modMode=true; hb.mTicks={}; hb.mAvg=proxy
+        for i=1,20 do hb.mTicks[i]={mod=proxy,la=0} end
         for j=1,100 do
             now=j*60
             for c=1,6 do apply_grade(1,false);push_hit_bar(0,1) end
@@ -147,11 +147,10 @@ run(dll, inject(read("OsuSim"), r"""
         end})
     end
     CS={}; hb.rootGo={}; hb.halfSpan=160
-    hb.ticks={}; hb.gradeCol={1,2,3,4,5,6}; hb.alphaLut={}
+    hb.ticks={}; hb.gradeCol={1,2,3,4,5,6}
     hb.avgRt=target(); hb.avgCg={}; hb.posVec={x=0,y=0}; hb.avgVec={x=0,y=12.5}
     for i=1,80 do
         hb.ticks[i]={rt=target(),img={},cg={}}
-        hb.alphaLut[i]=0.4
     end
     for j=1,100 do
         for i=1,80 do push_hit_bar(i%2==0 and 40 or -40,1) end
@@ -165,6 +164,112 @@ run(dll, inject(read("OsuSim"), r"""
     for i=1,80 do push_hit_bar(0,6) end
     flush_hit_bar(20,false)
     assert(hb.avgCount==0 and hb.avgCg.alpha==0)
+    reset_hit_bar()
+    hb.halfSpan=127.5
+    local seen={}
+    for i=1,80 do
+        local ms=(i-40.5)/4
+        push_hit_bar(ms,1)
+        local px=hb.ticks[i].rt.x
+        assert(not seen[px] and math.abs(px+ms/127.5*160)<1e-6)
+        seen[px]=true
+    end
+    flush_hit_bar(500,true)
+    assert(hb.activeCount==80 and hb.avgCount==80 and math.abs(hb.avgRt.x)<1e-6)
+    flush_hit_bar(1600,true)
+    assert(hb.ticks[1].la==1 and hb.ticks[80].la==1)
+    flush_hit_bar(3100,true)
+    assert(hb.ticks[1].la==0.5 and hb.ticks[80].la==0.5)
+    flush_hit_bar(4400,true)
+    assert(hb.ticks[1].la>0 and hb.ticks[80].la>0 and hb.activeCount==80)
+    flush_hit_bar(4500,true)
+    assert(not hb.dirty and hb.activeCount==0 and hb.avgCount==0 and hb.avgCg.alpha==0)
+    for i=1,80 do assert(not hb.ticks[i].alive and hb.ticks[i].la==0) end
+    local event={Type=function()return 1 end,HitX=function()return 1 end,Time=function()return 664 end}
+    Game={Time=function()return 676 end,InputEvent=function()return event end}
+    active,use_independent_engine=true,true
+    mob.pressRaw={}; mob.clockBias=0
+    ind_advance=function()end
+    local eventTime
+    ind_press=function(col,now) eventTime=now end
+    OnInput();assert(eventTime==664 and mob.pressRaw[1]==664)
+    event.Time=nil;OnInput();assert(eventTime==676)
+    event.Time=function()return 0 end;OnInput();assert(eventTime==676)
+    print("event clock, 80 distinct fractional offsets, fade and idle OK")
+"""))
+
+
+# Relay real press/release samples through both score paths. A v1 hold
+# produces two timing samples but one final grade. A synthetic tail produces none.
+run(dll, inject(read("OsuSim"), r"""
+    local now,off,r=0,0,1
+    local event={HitX=function()return 1 end,NoteType=function()return 2 end,
+                 Offset=function()return off end,JudgeResult=function()return r end}
+    Game={Time=function()return now end,ChartInfo=function()return 1 end,
+          HitEvent=function()return event end,Log=function(_,s)error(s)end}
+    hb.modMode=true;hb.mTicks={};hb.mAvg={};hb.mHalfW=160
+    for i=1,80 do hb.mTicks[i]={mod={},la=0} end
+    local function start(mode,tail,independent)
+        active=true;use_independent_engine=independent
+        has_tail_judge=tail; is_score_v2=mode~=1;is_lazer=mode==3
+        acc_weights[1]=is_score_v2 and 305 or 300
+        W=build_windows(8,is_score_v2,1)
+        W_OKP=-(W.ok+1)
+        hb.halfSpan=W.meh
+        chart_notes={{col=1,st=1000,en=2000,hold=true}}
+        now=0;r=1
+        reset_state()
+    end
+    local function hit(typ,offset)
+        input_type=typ;off=offset
+        now=(typ==1 and 1000 or 2000)-off
+        if use_independent_engine then
+            ind_advance(now)
+            if typ==1 then ind_press(1,now) else ind_release(1,now) end
+        else
+            OnHit()
+        end
+        flush_hit_bar(now,true)
+    end
+    local function total()
+        local n=0;for i=1,6 do n=n+counts[i] end;return n
+    end
+    for mode=1,3 do
+        for _,ind in ipairs({true,false}) do
+            start(mode,true,ind)
+            hit(1,12)
+            assert(hb.activeCount==1 and total()==(mode==1 and 0 or 1))
+            hit(3,-60)
+            assert(hb.activeCount==2 and hb.avgCount==2 and total()==(mode==1 and 1 or 2))
+            assert(counts[2]==1 and counts[1]==(mode==1 and 0 or 1))
+            local expected=mode==1 and 60 or 40
+            assert(math.abs(hb.mTicks[2].norm-expected/W.meh)<1e-6)
+            assert(math.abs(hb.normSum-(expected-12)/W.meh)<1e-6)
+            flush_hit_bar(2200,true)
+            assert(hb.mTicks[1].mod.Alpha==100 and hb.mTicks[2].mod.Alpha==100)
+            flush_hit_bar(4988,true)
+            assert(hb.mTicks[1].mod.Alpha==0 and hb.mTicks[2].mod.Alpha>0 and hb.avgCount==1)
+            assert(math.abs(hb.mAvg.X-160*expected/W.meh)<1e-6)
+            flush_hit_bar(6060,true)
+            assert(hb.activeCount==0 and not hb.dirty and hb.mAvg.Alpha==0)
+        end
+        start(mode,false,true)
+        hit(1,12);hit(3,60)
+        assert(hb.activeCount==1 and total()==(mode==1 and 1 or 2))
+        start(mode,true,true)
+        hit(1,12);ind_advance(2500)
+        assert(hb.activeCount==1 and total()==(mode==1 and 1 or 2))
+    end
+    start(1,true,true)
+    hit(1,12);hit(3,500);hit(1,-820);hit(3,60)
+    assert(hb.activeCount==2 and counts[5]==1)
+    start(1,false,false)
+    active=false;hb.barOnly=true;hb.malodyMode=true
+    hit(1,12);hit(3,-60)
+    assert(hb.activeCount==2 and total()==0)
+    r=4;hit(3,-90)
+    assert(hb.activeCount==2)
+    print("hold press/release ticks and grades: v1, v2, lazer, fallback, regrip and standalone OK")
 """))
 
 

@@ -31,6 +31,8 @@ namespace KeySkin
         public bool ShowJudge6 = false; // Switch between the four native grades and six independent osu! grades.
         public bool ReplaceNativeCombo = true; // true = hide native Malody combo and show osu! combo in-place; false = keep native Malody combo untouched
         public bool ShowResultCard = true; // true = show floating osu!mania result card on natural song finish (click to close / auto-clear)
+        public bool AutoLayout = true;
+        public int Pinned; // bit per score, accuracy, ratio, counts, hit bar
         public bool ShowHitBar = false; // true = show centered osu!-style real-time Hit Error Bar (standalone uses Malody Judge A-E; with OsuSim uses osu! OD)
         public string JudgePreset = "default"; // Built-in 6-tier judge icon preset: default | otya | laba | plumbum | cowson | genshin
         // Snapshot the animations per key count. A multi-K batch and
@@ -38,6 +40,12 @@ namespace KeySkin
         public string JudgeSourcePath { get; private set; } = "";
         internal Dictionary<int,OsuAnim[]> JudgeSource { get; private set; }
         internal string JudgeSourceLabel { get; private set; }
+        internal void AdoptJudge(OsuSimOptions loaded)
+        {
+            JudgeSourcePath = loaded.JudgeSourcePath;
+            JudgeSource = loaded.JudgeSource;
+            JudgeSourceLabel = loaded.JudgeSourceLabel;
+        }
         public void ClearJudge()
         {
             JudgeSourcePath = "";
@@ -335,7 +343,7 @@ namespace KeySkin
             return result;
         }
 
-        public const int MobileHitBarTicks = 20;
+        public const int MobileHitBarTicks = 80;
 
         static readonly HashSet<string> ManagedModuleNames = BuildManagedModuleNames();
 
@@ -421,14 +429,20 @@ namespace KeySkin
 
         static byte[] RenderHitBarTickPng()
         {
-            using (var bmp = new Bitmap(6, 22, PixelFormat.Format32bppArgb))
-            using (var g = Graphics.FromImage(bmp))
+            // 2x raster, tintable in V. An opaque core plus two soft lobes
+            // gives overlapping hits a luminous trail without extra drawables.
+            using (var bmp = new Bitmap(48, 72, PixelFormat.Format32bppArgb))
             {
-                g.Clear(Color.Transparent);
-                using (var brGlow = new SolidBrush(Color.FromArgb(95, 145, 240, 255)))
-                    g.FillRectangle(brGlow, 1, 1, 4, 20);
-                using (var brCore = new SolidBrush(Color.FromArgb(255, 224, 252, 255)))
-                    g.FillRectangle(brCore, 2, 1, 2, 20);
+                for (int y=0;y<bmp.Height;y++)
+                for (int x=0;x<bmp.Width;x++)
+                {
+                    double dx=Math.Abs(x-23.5)/2, dy=Math.Abs(y-35.5)/2;
+                    double d2=dx*dx+Math.Pow(Math.Max(0,dy-8),2);
+                    double core=Math.Min(1,Math.Max(0,1.55-dx))*Math.Min(1,Math.Max(0,10.5-dy));
+                    double haze=.48*Math.Exp(-d2/12)+.20*Math.Exp(-d2/48);
+                    double alpha=Math.Max(core,haze*Math.Min(1,Math.Min(12-dx,18-dy)));
+                    bmp.SetPixel(x,y,Color.FromArgb((int)Math.Round(255*alpha), (int)(158+97*core), (int)(235+20*core), 255));
+                }
                 return Images.Encode(bmp);
             }
         }
@@ -502,10 +516,16 @@ namespace KeySkin
 
         internal static void GradeSize(OsuAnim grade, double width, out double w, out double h)
         {
-            var sprite = grade.First;
-            h = grade.CompactJudge ? 6.8 : sprite.DisplayHeight * 100 / 768;
+            var sprite = grade?.First;
+            if (sprite == null || sprite.PixelHeight <= 0 || sprite.PixelWidth <= 0 ||
+                !(sprite.ScaleAdjust > 0) || !(width > 0))
+            { w=1; h=1; return; }
+            h = grade.CompactJudge ? 6.2 : sprite.DisplayHeight * OsuSkin.ManiaJudgeScale * 100 / 768;
             w = h * (sprite.DisplayWidth / sprite.DisplayHeight) * (Mui.Height / width);
-            if (grade.CompactJudge && w > 28) { h *= 28 / w; w = 28; }
+            double maxH = grade.CompactJudge ? 6.8 : 13.5;
+            double maxW = grade.CompactJudge ? 24.0 : 34.0;
+            if (h > maxH) { w *= maxH / h; h = maxH; }
+            if (w > maxW) { h *= maxW / w; w = maxW; }
         }
 
         static Module MakeStringVar(string name, string value, int z)
@@ -579,7 +599,7 @@ namespace KeySkin
             list.Add(MakeImageNode("kb_hb_bg",  "kb_hb_strip.png", hbX,  hbY,  18.125 * hbSc, 2.963 * hbSc, 918, alpha: 0));
             list.Add(MakeImageNode("kb_hb_r",   "kb_hb_tick.png",  calX, calY, 0.25,          0.25,         919, alpha: 0));
             for (int i = 1; i <= MobileHitBarTicks; i++)
-                list.Add(MakeImageNode("kb_hb_t" + i, "kb_hb_tick.png", hbX, hbY, 0.31 * hbSc, 2.04 * hbSc, 919 + i, alpha: 0));
+                list.Add(MakeImageNode("kb_hb_t" + i, "kb_hb_tick.png", hbX, hbY, 1.25 * hbSc, 3.333 * hbSc, 920, alpha: 0));
             list.Add(MakeImageNode("kb_hb_avg", "kb_hb_avg.png",   hbX,  calY, 0.73 * hbSc,   1.30 * hbSc,  941, alpha: 0));
 
             for (int i = 0; i < grades.Length; i++)
@@ -677,7 +697,7 @@ namespace KeySkin
                     // Only migrate generated digits. Preserve authored transparent images.
                     if (count == 1 && MalodyToOsu.IsLegacyGrade(bytes, GradeKeys[i])) break;
                     ReadPngSize(bytes,out int w,out int h);
-                    double scale = image.N(7) > 0 ? h*100/(768*image.N(7)) : 2;
+                    double scale = image.N(7) > 0 ? h * OsuSkin.ManiaJudgeScale * 100 / (768 * image.N(7)) : 2;
                     a.Frames.Add(new OsuSprite { PixelWidth=w, PixelHeight=h, PngBytes=bytes, ScaleAdjust=scale });
                 }
                 if (!a.IsEmpty) saved[i] = a;
@@ -700,6 +720,21 @@ namespace KeySkin
                     .Replace("JUDGES","[0]={name='kb_native_judge'}") + "\n");
             return block.Replace("animated = {},", "animated = {" + string.Join(",", animated) + "},")
                 .Replace("nativeNames = { \"judge-1\" }", "nativeNames = {" + string.Join(",", names) + "}");
+        }
+
+        internal static bool ReservedName(string name) => ManagedModuleNames.Contains(name);
+
+        internal static void JudgeCenter(VMsg panel, double aspect, out double x, out double y)
+        {
+            var layout=panel.M(6);
+            x=layout.N(4); y=layout.N(5);
+            int pivot=layout.I(2);
+            if (pivot==4 || pivot<0 || pivot>8) return;
+            var art=panel.M(9).M(1);
+            double dx=(1-pivot%3)*art.N(6)*aspect*.5, dy=(pivot/3-1)*art.N(7)*.5;
+            double angle=layout.N(3)*Math.PI/180;
+            x+=(dx*Math.Cos(angle)-dy*Math.Sin(angle))/aspect;
+            y+=dx*Math.Sin(angle)+dy*Math.Cos(angle);
         }
 
         public static string ManagedName(byte[] buf, int offset, int length)

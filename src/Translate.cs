@@ -224,6 +224,8 @@ namespace KeySkin
                     tailSize=(double[])tailSize.Clone();
                     tailSize[5]=-.5;
                 }
+                if(body!=null && head!=null)
+                    skin.ShortHolds.Add(lane,tap,head,tail,tapSize,headSize,tailSize,single);
                 bool separateCaps=!tapSize.SequenceEqual(headSize)||!tapSize.SequenceEqual(tailSize);
                 // V can leave a pooled tail's SpriteRenderer.size at its prefab
                 // width even on a straight lane. Use both authored cap rectangles
@@ -376,7 +378,20 @@ namespace KeySkin
                     (cascade?"true":"false")+","+(Motion.InitialVisibility(doc,parent,source)?"true":"false")+"}");
             }
         }
-        void TransformSprite(Part p,Visual v,Module m)
+        // Snapshot the first frame using the same anchor, source trim, tint and
+        // projection as export. Never rasterise an entire animation for the editor.
+        internal Visual PreviewSprite(Part p, LegacyCamera camera, out Module placement)
+        {
+            placement = Make(p, Kind.Image);
+            var v = GetVisual(p, "frame", "tex");
+            if (v == null) return null;
+            v.Series = null;
+            v.Count = 1;
+            placement.RuntimeProjection = false;
+            TransformSprite(p, v, placement, camera);
+            return v;
+        }
+        void TransformSprite(Part p,Visual v,Module m,LegacyCamera previewCamera=null)
         {
             m.ScreenBlend=v.Blend==2;
             ColorVisual(p,v);
@@ -385,11 +400,11 @@ namespace KeySkin
                     v.Picture.LogicalHeight/v.Picture.LogicalWidth;
             bool skew=Motion.TryInitialSkew(doc,p,m.LegacyScaleRatio,out var ax,out var ay);
             bool bakePlane=OnPlane(p) && !m.RuntimeProjection;
-            bool animateSkew=Motion.NeedsLiveSkew(p,doc);
+            bool animateSkew=previewCamera==null && Motion.NeedsLiveSkew(p,doc);
             bool live=m.RuntimeProjection || animateSkew;
             bool applyBeforeDraw=skew && (bakePlane || !live);
             PlaceSprite(p,v,m,applyBeforeDraw?ax:0,applyBeforeDraw?ay:0,animateSkew && !bakePlane);
-            if(bakePlane) assets.ProjectVisual(v,m,projection.Camera,applyBeforeDraw?ax:0,applyBeforeDraw?ay:0,doc.SourceWidth);
+            if(bakePlane) assets.ProjectVisual(v,m,previewCamera ?? projection.Camera,applyBeforeDraw?ax:0,applyBeforeDraw?ay:0,doc.SourceWidth);
             else if(live) {
                 m.RuntimeSkew=true;
                 if(skew && animateSkew) { m.InitialShearX=ax;m.InitialShearY=ay; }
@@ -615,6 +630,12 @@ namespace KeySkin
                         var size=NoteCapSize(p,head);
                         double width=projection.FitSize(nearY,farY,size[0]*Mui.Width,size[2]*Mui.Width,0,judgmentY,false);
                         body=assets.FitNote(body,Limit(width,.05,1),1);
+                    }
+                    if (skin.NativeNotes)
+                    {
+                        var nt=tap==null?null:fit(tap);
+                        var nh=fit(head); var ne=fit(end);
+                        skin.ShortHolds.AddNative(lane,nt?.Item1,nt?.Item2??1,nh.Item1,nh.Item2,ne.Item1,ne.Item2);
                     }
                     add(Kind.Hold,new[]{image(head),new Pb().Image(1,body),image(end),new Pb(),new Pb()});
                     if(kind==2 && !doc.IsClassic && !skin.NativeNotes)

@@ -10,8 +10,8 @@ using System.Text;
 [assembly:AssemblyTitle("Malody & osu!mania 皮肤双向转换器")]
 [assembly:AssemblyDescription("Malody 4.x ↔ Malody V ↔ osu!mania（直轨） · 支持投机取巧调整")]
 [assembly:AssemblyCompany("SlimeTROH · Gemini · GPT · Anson_98")]
-[assembly:AssemblyVersion("2.1.5.0")]
-[assembly:AssemblyFileVersion("2.1.5.0")]
+[assembly:AssemblyVersion("2.1.10.0")]
+[assembly:AssemblyFileVersion("2.1.10.0")]
 namespace KeySkin
 {
     internal static class Program
@@ -109,18 +109,26 @@ namespace KeySkin
         static int RunCli(string[] args)
         {
             if(args.Contains("--help"))
-            { Console.WriteLine("MalodyKeyBridge.exe --convert [--to auto|v|4x|osu|both|lncut] [--judge auto|universal|hide300g|universal-hide300g] [--ln-cut 0-300] [--osu-sim] [--hitbar] [--osu-od 0-10] [--osu-mode v1|v2|lazer] [--osu-v2] [--osu-lazer] [--osu-judge6] [--osu-judge-preset default|otya|laba|plumbum|cowson|genshin] [--osu-judge-source osu皮肤路径] [--osu-no-card] [--osu-no-hitbar] [--osu-hitbar-pos X,Y[,缩放%]] [--osu-jcnt-pos X,Y[,sz]] [--osu-score-pos X,Y[,sz]] [--osu-acc-pos X,Y[,sz]] [--osu-ratio-pos X,Y[,sz]] [--out 输出目录] [--aspect 16:9] [--stock 4.3.7目录或skin.dll] [--thickness 0-100] [--native-notes] [--check-env] 皮肤包或文件夹 [更多输入 ...]\n支持 Malody 4.x (.msz) ↔ Malody V (.msp) ↔ osu!mania (.osk/skin.ini，仅直轨)，以及同版本投机取巧/V 实时 osu! 模拟与判定条注入（--to lncut，仅 osu!mania 与 Malody V）。\n--osu-sim 注入实时 osu! 模拟（支持 v1 / v2 / lazer 三种规则）；--osu-judge-preset / --osu-judge-source 可指定内置预设或任意 osu! 皮肤提取 6 档判定图；--hitbar 可不开 osu! 计分单独注入 Malody 原生 3 档判定实时判定条；--check-env 输出本机运行环境诊断。"); return 0; }
+            { Console.WriteLine("MalodyKeyBridge.exe --convert [--to auto|v|4x|osu|both|lncut] [--judge auto|universal|hide300g|universal-hide300g] [--ln-cut 0-300] [--small-hands 40-100] [--no-auto-hud] [--osu-sim] [--hitbar] [--osu-od 0-10] [--osu-mode v1|v2|lazer] [--osu-v2] [--osu-lazer] [--osu-judge6] [--osu-judge-preset default|otya|laba|plumbum|cowson|genshin] [--osu-judge-source osu皮肤路径] [--osu-no-card] [--osu-no-hitbar] [--osu-hitbar-pos X,Y[,缩放%]] [--osu-jcnt-pos X,Y[,sz]] [--osu-score-pos X,Y[,sz]] [--osu-acc-pos X,Y[,sz]] [--osu-ratio-pos X,Y[,sz]] [--out 输出目录] [--aspect 16:9] [--stock 4.3.7目录或skin.dll] [--thickness 0-100] [--native-notes] [--check-env] 皮肤包或文件夹 [更多输入 ...]\n支持 Malody 4.x (.msz) ↔ Malody V (.msp) ↔ osu!mania (.osk/skin.ini，仅直轨)，同版本面尾缩短与 V 计分注入使用 --to lncut。小手手模式在 --to 4x 或 --to v 下使用 --small-hands 40-100。\n--osu-sim 注入实时 osu! 模拟（支持 v1 / v2 / lazer 三种规则）；--osu-judge-preset / --osu-judge-source 可指定内置预设或任意 osu! 皮肤提取 6 档判定图；--hitbar 可不开 osu! 计分单独注入 Malody 原生 3 档判定实时判定条；--check-env 输出本机运行环境诊断。"); return 0; }
                 bool native=args.Contains("--native-notes");
                 bool reverse=args.Contains("--reverse");
                 bool explicitNoHitBar=false;
                 ConvertTarget target=reverse?ConvertTarget.Malody4:ConvertTarget.Auto;
                 JudgeMode judgeMode=JudgeMode.AutoDerive;
                 double? lnCutPx=null;
+                int? hands=null;
                 var osuSim=new OsuSimOptions();
                 string output=null,stock=AdjacentStock(); var inputs=new List<string>(); int thickness=native?0:100; double aspect=16d/9;
                 for(int i=0;i<args.Length;i++)
                 {
                     if(args[i]=="--convert" || args[i]=="--reverse" || args[i]=="--native-notes") continue;
+                    if(args[i]=="--small-hands")
+                    {
+                        if(++i>=args.Length || !int.TryParse(args[i],out int pct) || pct<SmallHands.MinimumPercent || pct>100)
+                        { Console.Error.WriteLine("--small-hands 需要 40 至 100 的整数。"); return 2; }
+                        hands=pct; continue;
+                    }
+                    if(args[i]=="--no-auto-hud") { osuSim.AutoLayout=false; continue; }
                     if(args[i]=="--osu-sim") { osuSim.Enabled=true; continue; }
                     if(args[i]=="--hitbar" || args[i]=="--osu-hitbar") { osuSim.ShowHitBar=true; continue; }
                     if(args[i]=="--osu-no-card") { osuSim.Enabled=true; osuSim.ShowResultCard=false; continue; }
@@ -137,6 +145,7 @@ namespace KeySkin
                     }
                     if(args[i]=="--osu-hitbar-pos")
                     {
+                        osuSim.Pinned|=16;
                         if(++i>=args.Length) { Console.Error.WriteLine("--osu-hitbar-pos 格式为 X,Y 或 X,Y,缩放%(40-250)。"); return 2; }
                         var hp=(args[i]??"").Split(',');
                         if(hp.Length<2 || hp.Length>3 ||
@@ -174,24 +183,28 @@ namespace KeySkin
                     }
                     if(args[i]=="--osu-score-pos")
                     {
+                        osuSim.Pinned|=1;
                         if(++i>=args.Length || !TryParsePosArg(args[i],ref osuSim.ScoreX,ref osuSim.ScoreY,ref osuSim.ScoreFontSize))
                         { Console.Error.WriteLine("--osu-score-pos 格式为 X,Y 或 X,Y,字号（0-100）。"); return 2; }
                         osuSim.Enabled=true; continue;
                     }
                     if(args[i]=="--osu-acc-pos")
                     {
+                        osuSim.Pinned|=2;
                         if(++i>=args.Length || !TryParsePosArg(args[i],ref osuSim.AccX,ref osuSim.AccY,ref osuSim.AccFontSize))
                         { Console.Error.WriteLine("--osu-acc-pos 格式为 X,Y 或 X,Y,字号（0-100）。"); return 2; }
                         osuSim.Enabled=true; continue;
                     }
                     if(args[i]=="--osu-ratio-pos")
                     {
+                        osuSim.Pinned|=4;
                         if(++i>=args.Length || !TryParsePosArg(args[i],ref osuSim.RatioX,ref osuSim.RatioY,ref osuSim.RatioFontSize))
                         { Console.Error.WriteLine("--osu-ratio-pos 格式为 X,Y 或 X,Y,字号（0-100）。"); return 2; }
                         osuSim.Enabled=true; continue;
                     }
                     if(args[i]=="--osu-jcnt-pos")
                     {
+                        osuSim.Pinned|=8;
                         if(++i>=args.Length || !TryParsePosArg(args[i],ref osuSim.JudgeCntX,ref osuSim.JudgeCntY,ref osuSim.JudgeCntFontSize,12))
                         { Console.Error.WriteLine("--osu-jcnt-pos 格式为 X,Y 或 X,Y,字号（0-100）。"); return 2; }
                         osuSim.Enabled=true; continue;
@@ -247,7 +260,7 @@ namespace KeySkin
                     try {
                         var fmt=Conversion.DetectFormat(f);
                         double factor=Conversion.Factor(fmt,target,native,args.Contains("--thickness")?(int?)thickness:null);
-                        if(Conversion.Convert(f,output??Conversion.DefaultOutput(f,target,fmt),target,Console.WriteLine,factor,aspect,stock,native,judgeMode,lnCutPx,osuSim.HasAnyOutput?osuSim:null).Failed>0) code=1;
+                        if(Conversion.Convert(f,output??Conversion.DefaultOutput(f,target,fmt),target,Console.WriteLine,factor,aspect,stock,native,judgeMode,lnCutPx,osuSim.HasAnyOutput?osuSim:null,hands).Failed>0) code=1;
                     }
                     catch(Exception ex) { Console.Error.WriteLine(InputName(f)+"："+ex.Message); code=1; }
                 }

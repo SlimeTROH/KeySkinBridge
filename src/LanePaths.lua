@@ -10,6 +10,7 @@ do
     local plane=SOURCE_PLANE
     local sourceWidth,sourceHeight=SOURCE_WIDTH,720
     local lnCutPx=LN_CUT_PX
+    local shortHolds={}
     local prevInit,prevInput,prevUpdate,prevFinish=Init,OnInput,Update,OnFinish
     local root,camera,widget,spriteType,rectType,simple,v2,v3,quat,items,ready
     local listener
@@ -20,10 +21,26 @@ do
     local poolRevision,poolSize,layoutRevision,pixelScale
     local axes={}
     local taper=false
-    for _,path in ipairs(paths) do
+    for lane,path in ipairs(paths) do
         if path then
             local dx,dy=(path[3]-path[1])*sourceWidth,(path[4]-path[2])*sourceHeight
             path.len=math.sqrt(dx*dx+dy*dy)
+            local ink=shortHolds[lane]
+            if ink and path.len>1 then
+                local sign=dy<0 and -1 or 1
+                local head,tail=path[11],path[12]
+                local h0,h1=head and head[2] or path[6],head and head[4] or path[8]
+                local r0,r1=tail and tail[2] or path[6],tail and tail[4] or path[8]
+                local a,b=sign*ink[3],sign*ink[4]
+                local low=sign*(head and head[6] or path[10])+math.min(0,sign*ink[5],sign*ink[6])
+                local high=sign*(tail and tail[6] or path[10])+math.max(0,sign*ink[7],sign*ink[8])
+                path.guard=ink
+                ink.sign,ink.dy=sign,math.abs(dy)/sourceHeight
+                ink.tapLow,ink.tapHigh=sign*path[10]+math.min(a,b),sign*path[10]+math.max(a,b)
+                ink.lo,ink.dlo=low*h0,low*(h1-h0)
+                ink.hi,ink.dhi=high*r0,high*(r1-r0)
+                ink.head,ink.dhead=(ink[6]-ink[5])*h0,(ink[6]-ink[5])*(h1-h0)
+            end
             -- Conservative lower visibility bound for vertical constant-size
             -- notes only. The full diagonal covers a rotated cap or body.
             -- Keep the native offsets authoritative at the lower boundary.
@@ -54,6 +71,29 @@ do
         constrain(0,slope)
         constrain(1,depth-slope)
         legacyDepthBand={lower*sourceHeight,upper*sourceHeight}
+    end
+    -- For projection P(y)=(a*y+b)/(1+depth*y), the projected distance
+    -- between two points is proportional to dy / (q0*q1). Invert that
+    -- relation from the hold's bottom edge to match a tap at this head.
+    -- All quantities below use fractions of the original 720-high plane.
+    local function minimumSpan(path,t)
+        local g=path.guard
+        local height=path[6]+(path[8]-path[6])*t
+        local target=(g.tapHigh-g.tapLow)*height
+        if target<=0 or g.head+g.dhead*t>=target-1e-9 then return 0 end
+        local lower=g.lo+g.dlo*t
+        local upper=g.hi+g.dhi*t
+        local span=target
+        if depth~=0 then
+            local q=1+depth*(path[2]+(path[4]-path[2])*t)
+            local d=depth*g.sign
+            local qb=q+d*lower
+            local den=(q+d*g.tapLow*height)*(q+d*g.tapHigh*height)-d*target*qb
+            if qb>0 and den>1e-6 then span=target*qb*qb/den end
+        end
+        local advance=g.dy+g.dhi
+        if advance<.0001 then advance=path.len/sourceHeight end
+        return math.max(target*.02,span+lower-upper)/advance
     end
     local function setup()
         local unity=CS.UnityEngine
@@ -390,11 +430,14 @@ do
         local vanished=hasTail and lnCutPx>0.5 and item.vanished==true or false
         local visFt,cutHidden=ft,vanished
         if hasTail and (not vanished) and lnCutPx>0 and path.len and path.len>1 then
-            local cutT=lnCutPx/path.len
-            if ft-cutT<=t+.0002 then
+            visFt=ft-lnCutPx/path.len
+            local keep=path.guard and minimumSpan(path,t) or 0
+            if keep>0 then
+                -- Only move the visual tail, including for holds originally
+                -- shorter than a tap. Native timing, release and culling win.
+                visFt=math.max(visFt,t+keep)
+            elseif visFt<=t+.0002 then
                 visFt,cutHidden=t,true
-            else
-                visFt=ft-cutT
             end
         end
         local tail=hasTail and sourceCap(path,visFt,hold and path[12] or nil,item.last) or head

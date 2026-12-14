@@ -78,6 +78,59 @@ namespace KeySkin
             }
         }
 
+        // A collection can contain several V skins. Partition files by the
+        // nearest info.asm so sibling and nested resources never cross packages.
+        public string[] VEntries() => Names
+            .Where(n => Path.GetFileName(n).Equals("info.asm",StringComparison.OrdinalIgnoreCase))
+            .OrderBy(n => n.Count(c=>c=='/')).ThenBy(n => n,StringComparer.OrdinalIgnoreCase).ToArray();
+
+        public IEnumerable<KeyValuePair<int,string>> VKeyEntries(Action<string> warn = null)
+        {
+            foreach (var entry in VEntries())
+            {
+                int keys;
+                try { keys = VKeyCount(entry,new VMsg(Read(entry,16<<20)).M(1)); }
+                catch (Exception ex) when (!(ex is OutOfMemoryException))
+                {
+                    warn?.Invoke(entry+"："+ex.Message);
+                    continue;
+                }
+                yield return new KeyValuePair<int,string>(keys,entry);
+            }
+        }
+
+        public int VKeyCount(string entry, VMsg meta)
+        {
+            if (meta.I(5)!=0 || meta.Has(8) || meta.Has(9))
+                throw new InvalidDataException("仅支持 Key 模式，当前 V 皮肤的模式编号为 "+meta.I(5)+"。");
+            int keys=meta.M(7).I(4);
+            if (keys==0)
+            {
+                string json=Resolve(Dir(entry),"info.json");
+                if (HasOwn(json))
+                {
+                    var info=Info(json);
+                    if (info.TryGetValue("mode",out var mode) && Convert.ToInt32(mode)!=0)
+                        throw new InvalidDataException("只支持 Key 模式。");
+                    if (info.TryGetValue("key",out var value)) keys=Convert.ToInt32(value);
+                }
+            }
+            if (keys<3 || keys>10) throw new InvalidDataException("V 皮肤没有可用的 3K 至 10K 键数。");
+            return keys;
+        }
+
+        public Dictionary<string,List<string>> VFilesByRoot(string[] entries)
+        {
+            var groups=entries.ToDictionary(Dir,_=>new List<string>(),StringComparer.OrdinalIgnoreCase);
+            foreach (var file in Names)
+            {
+                string folder=Dir(file);
+                while (!groups.ContainsKey(folder) && folder.Length>0) folder=Dir(folder);
+                if (groups.TryGetValue(folder,out var files)) files.Add(file);
+            }
+            return groups;
+        }
+
         public static string Dir(string path)
         {
             int slash = path.LastIndexOf('/');

@@ -324,7 +324,7 @@ namespace KeySkin
 
         // Exact Additive/Screen black-background removal -> un-premultiplied straight alpha.
         // Algebraically preserves additive blending while making normal-alpha osu! slots 100% black-box free.
-        static void ConvertBlackBgToAlpha(Bitmap bmp)
+        internal static void ConvertBlackBgToAlpha(Bitmap bmp)
         {
             int w = bmp.Width, h = bmp.Height;
             var corners = new[]

@@ -3,6 +3,7 @@ Usage: python tests/verify-renderer-upgrade.py EXE [xlua.dll]
 Requires a checkout containing the older release commits.
 """
 from pathlib import Path
+import json
 import runpy
 import subprocess
 import sys
@@ -78,3 +79,37 @@ with tempfile.TemporaryDirectory() as tmp:
             assert after.count("collectgarbage('step',12)") == 1
             if xlua: helpers['run_lua'](xlua,after)
             print(label,'OK')
+
+    # Preserve user-authored calls, upgrade the old bridge once and verify
+    # that step selection also works across different K in one source.
+    multi = d/'mixed.msz'
+    with zipfile.ZipFile(multi, 'w') as z:
+        z.writestr('tap.png', helpers['png']())
+        for k in (6,7,10):
+            script = ['@unit 720']
+            for i in range(1,k+1):
+                x = 640+int((i-(k+1)*.5)*100)
+                script.extend([f'note-{i}', '  tex=tap.png', '  tex2=tap.png', '  tex3=tap.png',
+                               '  type=2', f'  pos={x},720', f'  pos2={x},90', '  size=100,40'])
+            z.writestr(f'script-key-{k}K.mui','\n'.join(script))
+    out = d/'mixed'
+    convert(multi, out, '--to','v','--osu-judge6')
+    versions = {json.loads(read(pack)['info.json'])['key']:read(pack) for pack in out.glob('*.msp')}
+    assert set(versions)=={6,7,10}
+    for key, data in versions.items():
+        step = 32 if key>=7 else 12
+        assert data['key-skin.lua'].count(f"collectgarbage('step',{step})".encode())==1
+        assert b'CLEANUP_STEP' not in data['key-skin.lua']
+    ten = versions[10]
+    call = b"collectgarbage('step',12)"
+    custom = b"local function authored()\n                " + call + b"\nend\n"
+    ten['key-skin.lua'] = custom + ten['key-skin.lua'].replace(b"collectgarbage('step',32)", call)
+    old_pack = d/'old10.msp'
+    with zipfile.ZipFile(old_pack,'w') as z:
+        for n,b in ten.items(): z.writestr(n,b)
+    for i in range(2):
+        old_pack = convert(old_pack,d/f'adjusted{i}', '--to','lncut','--osu-judge6')
+        code = read(old_pack)['key-skin.lua']
+        assert custom in code and code.count(call)==1 and code.count(b"collectgarbage('step',32)")==1
+        if xlua: helpers['run_lua'](xlua,code.decode('utf-8-sig'))
+    print('Per-key cleanup budgets, repeated upgrade and authored GC policy OK')

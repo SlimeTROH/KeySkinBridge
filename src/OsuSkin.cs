@@ -35,6 +35,7 @@ namespace KeySkin
             return a * a;
         }
 
+        public int ManiaOpacity => (int)Math.Round(DoubledAlpha() * 100.0);
         public string HexRgb => string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", R, G, B);
         public string IniRgba => A == 255
             ? string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", R, G, B)
@@ -229,6 +230,9 @@ namespace KeySkin
         public const double StableScale = 1.6;        // 480p -> 768p
         public const double Unit480To720 = 1.5;       // 720 / 480
         public const double Unit768To720 = 0.9375;    // 720 / 768
+        // Official ppy/osu LegacyManiaJudgementPiece holds hit judgements at 0.70x steady scale.
+        // Without this factor (plus an upper bound for mis-tagged 1x artwork), converted judges look ~1.5-2x oversized.
+        public const double ManiaJudgeScale = 0.70;
         public const double StageHintScaleY = 0.9 * 1.6025; // LegacyHitTarget.cs:45
 
         readonly Archive archive;

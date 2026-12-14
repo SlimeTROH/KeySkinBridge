@@ -26,15 +26,9 @@ namespace KeySkin
                 if(File.Exists(Path.Combine(input,"info.asm"))) return SkinFormat.MalodyV;
                 if(Directory.EnumerateFiles(input,"*.mui").Any()) return SkinFormat.Malody4;
                 if(File.Exists(Path.Combine(input,"skin.ini"))) return SkinFormat.OsuMania;
-                foreach(var d in Directory.EnumerateDirectories(input))
-                {
-                    if((File.GetAttributes(d)&FileAttributes.ReparsePoint)!=0) continue;
-                    if(File.Exists(Path.Combine(d,"info.asm"))) return SkinFormat.MalodyV;
-                    if(Directory.EnumerateFiles(d,"*.mui").Any()) return SkinFormat.Malody4;
-                    if(File.Exists(Path.Combine(d,"skin.ini"))) return SkinFormat.OsuMania;
-                }
-                if(Directory.EnumerateFiles(input,"mania-*.png").Any()) return SkinFormat.OsuMania;
-                return SkinFormat.Malody4;
+                // Nested V collections must use the same bounded, non-reparse-point
+                // traversal as ZIP inputs. Retain the direct entry fast paths above.
+                using(var folder=new Archive(input,null,true)) return DetectEntries(folder);
             }
             string name=Path.GetFileName(input);
             if(name.Equals("info.asm",StringComparison.OrdinalIgnoreCase)) return SkinFormat.MalodyV;
@@ -47,16 +41,18 @@ namespace KeySkin
             {
                 try
                 {
-                    using(var candidate=new Archive(input,null,true))
-                    {
-                        if(candidate.Names.Any(n=>Path.GetFileName(n).Equals("info.asm",StringComparison.OrdinalIgnoreCase))) return SkinFormat.MalodyV;
-                        if(candidate.Names.Any(n=>n.EndsWith(".mui",StringComparison.OrdinalIgnoreCase))) return SkinFormat.Malody4;
-                        if(candidate.Names.Any(n=>Path.GetFileName(n).Equals("skin.ini",StringComparison.OrdinalIgnoreCase))) return SkinFormat.OsuMania;
-                        if(candidate.Names.Any(n=>Regex.IsMatch(Path.GetFileName(n),@"^mania-(?:note|key)",RegexOptions.IgnoreCase))) return SkinFormat.OsuMania;
-                    }
+                    using(var candidate=new Archive(input,null,true)) return DetectEntries(candidate);
                 }
                 catch(Exception) { }
             }
+            return SkinFormat.Malody4;
+        }
+        static SkinFormat DetectEntries(Archive source)
+        {
+            if(source.VEntries().Length>0) return SkinFormat.MalodyV;
+            if(source.Names.Any(n=>n.EndsWith(".mui",StringComparison.OrdinalIgnoreCase))) return SkinFormat.Malody4;
+            if(source.Names.Any(n=>Path.GetFileName(n).Equals("skin.ini",StringComparison.OrdinalIgnoreCase) ||
+                Regex.IsMatch(Path.GetFileName(n),@"^mania-(?:note|key)",RegexOptions.IgnoreCase))) return SkinFormat.OsuMania;
             return SkinFormat.Malody4;
         }
         internal static double Factor(SkinFormat source, ConvertTarget target, bool nativeNotes, int? thickness)
@@ -64,33 +60,44 @@ namespace KeySkin
                 (source == SkinFormat.Malody4 && target != ConvertTarget.OsuMania && !nativeNotes ? 1 : 0);
 
         internal static bool FromV(string input) => DetectFormat(input)==SkinFormat.MalodyV;
-        public static Result Convert(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,bool? reverse=null,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null)
+        public static Result Convert(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,bool? reverse=null,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null)
         {
             var target=reverse.HasValue?(reverse.Value?ConvertTarget.Malody4:ConvertTarget.MalodyV):ConvertTarget.Auto;
-            return Convert(input,output,target,log,compensation,sourceAspectRatio,stockPath,nativeNotes,judgeMode,lnCutPx,osuSim);
+            return Convert(input,output,target,log,compensation,sourceAspectRatio,stockPath,nativeNotes,judgeMode,lnCutPx,osuSim,hands);
         }
-        public static Result Convert(string input,string output,ConvertTarget target,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null)
+        public static Result Convert(string input,string output,ConvertTarget target,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null)
         {
+            if(hands.HasValue)
+            {
+                if(hands<SmallHands.MinimumPercent || hands>100) throw new ArgumentOutOfRangeException(nameof(hands));
+                var source=DetectFormat(input);
+                if(target==ConvertTarget.OsuMania || (target==ConvertTarget.LnCutOnly && source==SkinFormat.OsuMania))
+                    throw new InvalidOperationException("小手手模式需要 Malody 4.x 或 V 输出。");
+                if(target==ConvertTarget.MalodyV && source==SkinFormat.MalodyV) target=ConvertTarget.LnCutOnly;
+                if((target==ConvertTarget.Malody4 || target==ConvertTarget.LnCutOnly) && source==SkinFormat.Malody4)
+                    return SmallHands.Legacy(input,output,log,sourceAspectRatio,hands.Value,stockPath);
+                log("  小手手模式   ·   "+hands+"%   ·   "+(hands<100?"等比居中":"原尺寸"));
+            }
             if(target==ConvertTarget.LnCutOnly)
-                return LnCutAdjust.Adjust(input,output,log,lnCutPx,sourceAspectRatio,stockPath,osuSim);
+                return LnCutAdjust.Adjust(input,output,log,lnCutPx,sourceAspectRatio,stockPath,osuSim,hands);
             var format=DetectFormat(input);
             if(target==ConvertTarget.MalodyBoth && format!=SkinFormat.OsuMania)
                 throw new InvalidDataException("双版本输出仅适用于 osu!mania 输入。混合队列请选择自动匹配。");
             if(target==ConvertTarget.OsuMania)
                 return MalodyToOsu.Convert(input,output,log,sourceAspectRatio,compensation,stockPath,judgeMode,lnCutPx);
             if(format==SkinFormat.OsuMania)
-                return OsuToMalody.Convert(input,output,target,log,compensation,sourceAspectRatio,nativeNotes,judgeMode,lnCutPx,osuSim);
+                return OsuToMalody.Convert(input,output,target,log,compensation,sourceAspectRatio,nativeNotes,judgeMode,lnCutPx,osuSim,hands);
             if(format==SkinFormat.MalodyV)
             {
                 if(target==ConvertTarget.MalodyV)
                     throw new InvalidDataException("当前输入已是 Malody V 皮肤，请选择转为 Malody 4.x 或 osu!mania（或使用「同版本投机取巧 / V附加功能」模式）。");
-                return ReverseSkin.ConvertPackage(input,output,log,sourceAspectRatio,compensation,lnCutPx);
+                return ReverseSkin.ConvertPackage(input,output,log,sourceAspectRatio,compensation,lnCutPx,hands);
             }
             if(target==ConvertTarget.Malody4)
                 throw new InvalidDataException("当前输入已是 Malody 4.x 皮肤，请选择转为 Malody V 或 osu!mania。");
-            return Convert4xToV(input,output,log,compensation,sourceAspectRatio,stockPath,nativeNotes,lnCutPx:lnCutPx,osuSim:osuSim);
+            return Convert4xToV(input,output,log,compensation,sourceAspectRatio,stockPath,nativeNotes,lnCutPx:lnCutPx,osuSim:osuSim,hands:hands);
         }
-        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,Dictionary<int,OsuAnim[]> judgeSets=null,JudgeMode judgeMode=JudgeMode.AutoDerive)
+        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,Dictionary<int,OsuAnim[]> judgeSets=null,JudgeMode judgeMode=JudgeMode.AutoDerive,int? hands=null)
         {
             var result=new Result();
             output=Path.GetFullPath(output);
@@ -110,7 +117,7 @@ namespace KeySkin
                     int k=entry.Key;
                     try
                     {
-                        var doc=new Mui(archive,entry.Value,k,sourceAspectRatio);
+                        var doc=new Mui(archive,SmallHands.Original(archive,entry.Value),k,sourceAspectRatio);
                         if(k==3) doc.Warn("3K 适用于 3K osu!mania 谱面。V 若未设置 3K 键盘绑定，皮肤在这局内使用 F、空格、J。");
                         var infoPath=archive.Closest("preview.json",entry.Value);
                         Dictionary<string,object> info;
@@ -120,7 +127,7 @@ namespace KeySkin
                         var fallbackName=Directory.Exists(archive.Filename)?inputName:Path.GetFileNameWithoutExtension(inputName);
                         var baseTitle=(!string.IsNullOrWhiteSpace(customTitle)?customTitle:Get(info,"title",fallbackName)).Trim();
                         if(baseTitle.Length>120) baseTitle=baseTitle.Substring(0,120);
-                        var skin=new Skin { Keys=k,SourceWidth=doc.SourceWidth,Compensation=compensation,PreferNative=nativeNotes,Title=baseTitle+" ["+k+"K]",Description=Get(info,"desc",""),
+                        var skin=new Skin { Keys=k,SourceWidth=doc.SourceWidth,Compensation=compensation,PreferNative=nativeNotes,Hands=hands,Title=SmallHands.Title(baseTitle+" ["+k+"K]",hands),Description=Get(info,"desc",""),
                             Creator=Get(info,"creator",Get(info,"author",doc.Creator)) };
                         string filename=!string.IsNullOrWhiteSpace(customStem)?customStem:Regex.Replace(baseTitle,@"[\x00-\x1f<>:""/\\|?*]","_").Trim(' ','.');
                         if(filename.Length>80) filename=filename.Substring(0,80).TrimEnd();
@@ -139,13 +146,16 @@ namespace KeySkin
                                 else doc.Warn("检测到源皮肤自带投机取巧（约 "+srcCut.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture)+" px），已按设定调整为 "+effCut.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture)+" px（未叠加）。");
                             }
                             else if(customStem==null && effCut>0.5)
-                                doc.Warn("已启用投机取巧（Malody V 精确缩短面尾 "+effCut.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture)+" px，保留原面尾形状）。");
+                                doc.Warn("已启用投机取巧（Malody V 面尾最多缩短 "+effCut.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture)+" px，短条按同轨普通音符的可见厚度显示）。");
                             if(skin.NativeNotes)
                             {
                                 skin.Title+=" · V";
                                 filename+=" (V)";
                             }
-                            var osuSimAssets=OsuSim.AttachToSkin(skin,osuSim,judgeSets?[k],judgeMode,doc.Warn);
+                            OsuAnim[] sourceGrades=null;
+                            judgeSets?.TryGetValue(k,out sourceGrades);
+                            var fitted=osuSim?.AutoLayout==true ? HudLayout.FromMui(doc).Fit(osuSim) : osuSim;
+                            var osuSimAssets=OsuSim.AttachToSkin(skin,fitted,sourceGrades,judgeMode,doc.Warn);
                             if(osuSim!=null && osuSim.HasAnyOutput)
                                 doc.Warn("已启用 Malody V 实时 osu! 模拟（与原 Acc/Score 同步显示 · 自动识别 Turbo 尾判 · 已自动写入游戏内皮肤变量）。");
                             var sounds=SkinAudio.Build(doc,skin);
@@ -174,7 +184,7 @@ namespace KeySkin
                             log("  "+k+"K   ·   "+skin.Modules.Count+" 个元件，"+used.Count+" 张图片");
                         }
                         foreach(var warning in doc.Warnings) log("     · "+warning);
-                        var target=Commit(tmp,output,filename+" - "+k+"K");
+                        var target=Commit(tmp,output,SmallHands.Title(filename+" - "+k+"K",hands));
                         result.Files.Add(target); log("  已生成 V    "+Path.GetFileName(target));
                     }
                     catch(Exception e) when(!(e is OutOfMemoryException || e is UnauthorizedAccessException))

@@ -197,6 +197,8 @@ namespace KeySkin
                 if (!offsets.TryGetValue(key,out int start)) return null;
                 int index=ends.BinarySearch(start);
                 if (index<0 || index+1>=ends.Count) return null;
+                while (index+1<ends.Count && ends[index+1]==start) index++;
+                if (index+1>=ends.Count) return null;
                 int length=ends[index+1]-start;
                 if (length<45 || length>(4 << 20) || length>budget) return null;
                 input.Position=data+start;

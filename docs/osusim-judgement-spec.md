@@ -175,6 +175,10 @@
 
 ---
 
+## 开启尾判时的判定条
+
+长条的面头和有效松手会分别留下刻度。Score v1 在松手时结算整根长条，Score v2 和 lazer 头尾分别结算。后两者的松手判定窗为普通窗口的 1.5 倍，判定条按该窗口归一化。自动补尾、没有实际松手时间的超时结算不补画正中刻度。单开判定条时只使用 V 上报的 BEST、COOL 和 GOOD 事件。
+
 ## 五、模式三：有尾判 + Score v1
 
 **适用场景**：Malody V 开启 Turbo 尾判（`JudgeAtEnd = true`，自动识别 `has_tail_judge = true`），皮肤变量 `Osu 计分规则 = v1`。
@@ -333,7 +337,7 @@ OD 8.0 `1.0x` 下 Score v2 / Lazer 面尾 `1.5x` 实际连续窗口（song ms；
    - 全局打击偏移（`hit_dis`）与单谱面偏移自动生效，并具备 3 击无偏差时钟自校准；图像偏移按原生机制仅平移视觉落点。
    - 6 档判定、连击替换与判定条全面支持无 `CS` 纯官方 API 回退路径，PC / Android / iOS 均可平稳运行。
 10. **【已优化】高密面条段 xLua 零分配与 60Hz 判定条批量刷新**
-    - `OsuSim.lua` 的 80 格实时判定条在 `OnInput` 内仅写入 1 条最新刻度，将队列渐隐与滑动均值更新合并到 `Update()` 按 `16ms`（60Hz）批量刷新（`flush_hit_bar`），多押瞬间零卡顿。
+    - 每个输入只写当前刻度。新输入后的批量刷新间隔至少 16 ms，仅淡出时至少 33 ms。最后一条刻度过期后停止刷新。
     - 配套转换器运行时脚本（`LanePaths.lua` / `HoldQuads.lua` / `ProjectedCaps.lua` / `HoldTiles.lua` / `NoteBehavior.lua` / `DotGauges.lua`）全面完成零装箱改造与对象池按需同步（`notePool.sync`），彻底消除 2D/3D 斜轨高密长条段的频繁 Full GC 停顿。
 11. **【已知兜底差异】AutoPlay（`Marlo`）与无 `CS` 回退路径**
     - 当 `PlayByType == Marlo`（不触发 `OnInput`）或极端沙箱无法读取谱面音符列表时自动走 `OnHit()` 回退引擎；有 `CS` 的人类正常游玩全部走独立 Note-Lock 状态机。
@@ -355,7 +359,7 @@ OD 8.0 `1.0x` 下 Score v2 / Lazer 面尾 `1.5x` 实际连续窗口（song ms；
 | `Osu 连击替换原连击 (隐藏原连击)` | `true` | 开启时 `Init()` 隐藏原连击并原位显示精确 Osu 连击；关闭时保留原连击 |
 | `Osu 6档判定显示 (保留原动画)` | `false` | 精准隐藏原皮 `Usage=7 / Kind=4800 / judge*`（绝不误碰 `press-*` 按键光效），直接驱动等比尺寸（`6.8%` 屏高）的独立 `kb_osu_j1..6` 模块做弹入/砸落动画（125Hz 节流、零 `Camera.onPreCull` 负担），内置 6 套判定图预设（`default / otya / laba / plumbum / cowson / genshin`）且支持导入任意 `.osk` / 皮肤目录替换 |
 | `结算页保留 Osu 成绩卡片` | `true` | 自然完曲进入结算页时在左上角**常驻显示** Osu 成绩卡片（顶部附带曲名与谱面难度名 `[Version]`）；纯 C# 点击卡片关闭，或重开/开始下一局时自动清除，中途退出绝不弹出 |
-| `显示实时判定条 (Hit Error Bar)` | 随配置 | **80 格按次序渐隐 FIFO 队列**（最新命中高亮、越旧越淡、击打聚集区自然叠加更亮；`1px` 精度 `-160..+160`、`5px` 细色带、`2.4×20` 高亮竖线、精确 80 击滑动均值白菱形、60Hz 批量刷新 `flush_hit_bar` 避免多押瞬间重复写 80 格）；开 Osu 时为 5 档 OD 色带，单开时自动读 `JudgeLevel` A–E 切为 Malody 3 档色带，支持预览拖动与缩放 |
+| `显示实时判定条 (Hit Error Bar)` | 随配置 | 保留最近 80 次命中，每条刻度全亮 1.2 秒后线性淡出 2.8 秒。按实际时间计时，容量满时覆盖最早的命中。菱形表示仍在队列中的有效偏差均值。开启 osu! 计分用五档 OD 色带，单开则用 Malody 三档色带。 |
 | `实时判定条缩放 (%, 40-250)` | `100` | 实时调整判定条显示缩放百分比（`40%`–`250%`） |
 | `投机取巧缩短 (px, 0=关闭)` | 转换设定 | 重写为零分配热路径（每帧仅 2 次纯 double `CalculateDeltaY` 采样 + 预分配常量 `Vector2`，千帧游玩零 `>=8ms` 卡顿）；面尾判定区内提前松手即消，远离判定区仍下落并兼容中途重接 |
 
@@ -366,7 +370,7 @@ OD 8.0 `1.0x` 下 Score v2 / Lazer 面尾 `1.5x` 实际连续窗口（song ms；
 | **Score / Acc / Ratio / 6 档计数** | 独立 Note-Lock 状态机 + 3 击偏移自校准 | `OnHit()` 回退引擎 + 纯官方 `Module.Text` 刷新 |
 | **Osu 连击原地替换** | `FindObjectsOfType` + `Module:Find` 精准对齐隐藏原连击 | 纯 `Module:Find` 隐藏原连击并按原坐标对齐 |
 | **6 档 Osu 判定图 + 动画** | 统一独立 `kb_osu_j1..6` 模块动画（三端完全一致） | 同左（仅依赖 `.X / .Y / .ScaleX / .ScaleY / .Alpha`） |
-| **实时判定条（Hit Error Bar）** | 80 格独立 `ScreenSpaceOverlay` 顶层 Canvas（5 色/3 色彩色竖线） | 20 格双锚点自适应 FIFO 队列（`kb_hb_bg/r/avg/t1..20`）+ 滑动均值白菱形 |
+| **实时判定条（Hit Error Bar）** | 80 格独立 `ScreenSpaceOverlay` 顶层 Canvas（5 色/3 色彩色竖线） | 80 格双锚点自适应 FIFO 队列（`kb_hb_bg/r/avg/t1..80`）+ 滑动均值白菱形 |
 | **结算页常驻卡片** | 独立 `DontDestroyOnLoad` Canvas，纯 C# 点击关闭 | 无 `CS` 时自动静默跳过，不报错 |
 | **投机取巧（LN 缩短）** | `LnCutStandalone.lua` / `LanePaths.lua` 零分配热路径 | 支持**九宫格零脚本原生缩短**（`ModuleParamImage.Slice` 按轨道逻辑宽 1:1 烘焙，零 Lua 零 CPU，三端原生生效） |
 

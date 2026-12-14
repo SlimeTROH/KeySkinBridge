@@ -109,3 +109,58 @@ for revision in ([before,None] if before else [None]):
     src = subprocess.check_output(['git','show',f'{revision}:{path}'],cwd=root).decode() if revision else (root/path).read_text(encoding='utf-8')
     run(dll, fixture + src.replace('LN_CUT_PX','80') + '\nlocal current=' + ('false' if revision else 'true') + '\n' + checks)
 print("Native shortening, nonlinear distance, release, restore and retry OK")
+
+# Only lane 1 has a thin cap. Reusing the same view on lane 2 must immediately
+# recover the original head-only behavior. Verify every native size path.
+thin_checks = r"""
+Init()
+local function pre()
+    if callback.fn then callback.fn() end
+    hooks.onPreCull(camera)
+end
+local function post() hooks.onPostRender(camera) end
+local a=views[0]
+local function play(x,y,lane,delta)
+    a.view.szu=carrier(lane-1,x,y)
+    if x>0 then a.Body.sr.size=vec(50,(y-x)*(nonlinear and (1+(x+y)*.0001) or 2)) end
+    local length=a.Body.sr.size.y
+    pool._version=pool._version+1
+    pre()
+    assert(a.Head.sr.enabled and a.Tail.sr.enabled and a.Body.sr.enabled)
+    assert(math.abs(a.Tail.anchoredPosition.y+delta)<.001,'wrong tail shift')
+    assert(math.abs(a.Body.sizeDelta.y+delta)<.001,'wrong body size')
+    assert(math.abs(a.Body.anchoredPosition.y+delta*.5)<.001,'wrong pivot compensation')
+    post()
+    assert(a.Tail.anchoredPosition.y==0 and a.Body.sizeDelta.y==0 and a.Body.anchoredPosition.y==0)
+    assert(a.Body.sr.size.y==length)
+end
+-- 80 px maps to 160 game units. Retain 40 of the original 100.
+play(10,60,1,60)
+play(10,20,1,-20)
+play(10,200,1,160)
+a.Body.sr.size=vec(50,100);a.view.szu=carrier(1,10,60);pool._version=pool._version+1
+pre();assert(not a.Body.sr.enabled and not a.Tail.sr.enabled);post()
+nonlinear=true
+play(100,150,1,11.25)
+nonlinear=false
+-- The visual head is frozen, so only the actual remaining size matters.
+a.Body.sr.size=vec(50,70)
+play(-20,35,1,30)
+a.Body.sr.size=vec(50,10)
+play(-20,5,1,-30)
+-- Simple SpriteRenderer. Scale and tail must both be restored.
+a.Body.sr.drawMode=0
+a.Body.sr.sprite={rect={height=100},pixelsPerUnit=1}
+play(10,60,1,60)
+assert(a.Body.localScale.y==1)
+a.Body.localScale=vec(1,.2,1)
+play(10,20,1,-20)
+assert(a.Body.localScale.y==.2)
+OnFinish()
+"""
+src=(root/'src/LnCutStandalone.lua').read_text(encoding='utf8').replace('LN_CUT_PX','80')
+src=src.replace('local shortHolds={}','local shortHolds={[1]={40,40}}')
+for ui in (True, False):
+    harness=fixture if ui else fixture.replace("return {UpdateSpriteSize=function() end}", "return nil")
+    run(dll, harness+src+'\n'+thin_checks)
+print("Protected native spans, clamp, per-lane reset, scaled/simple/UISpriteRect restore OK")

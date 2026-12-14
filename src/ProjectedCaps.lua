@@ -50,7 +50,7 @@ do
         local filter=object:AddComponent(types.filter)
         part.mesh=unity.Mesh()
         part.mesh:MarkDynamic()
-        part.mesh.bounds=staticBounds
+        if staticBounds then part.mesh.bounds=staticBounds end
         filter.sharedMesh=part.mesh
         part.block=unity.MaterialPropertyBlock()
         local array=CS.System.Array.CreateInstance
@@ -199,7 +199,7 @@ do
         end
         local mesh=part.mesh
         mesh.vertices=part.vertices
-        if not part.initialized then mesh.triangles=part.indices;mesh.bounds=staticBounds;part.initialized=true end
+        if not part.initialized then mesh.triangles=part.indices;if staticBounds then mesh.bounds=staticBounds end;part.initialized=true end
         if updateUV then
             mesh.uv=part.uv
             part.clipped=clipped

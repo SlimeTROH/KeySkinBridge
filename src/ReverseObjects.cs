@@ -103,7 +103,7 @@ namespace KeySkin
             {
                 int use = m.I(1), type = m.I(2);
                 if (use == 98 || (type >= 4700 && type < 4800)) { Take(m); continue; }
-                if (use == 6)
+                if (use == (int)Usage.Cover)
                 {
                     Take(m);
                     if (!warnedCover) { Warn("旧版不支持 V 的轨道遮罩（Cover），已略去以免遮挡轨道。"); warnedCover = true; }

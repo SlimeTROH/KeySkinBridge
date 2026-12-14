@@ -1,4 +1,4 @@
-param([switch]$DesktopCheck)
+﻿param([switch]$DesktopCheck)
 $ErrorActionPreference = 'Stop'
 $projectPath = $PSScriptRoot
 $frameworkRef = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2'
@@ -30,4 +30,10 @@ if ($DesktopCheck) {
 }
 & dotnet $compiler /nologo /nostdlib+ @kind /platform:anycpu /langversion:latest /optimize+ /deterministic+ /utf8output $resources "/out:$target" $refs $sources
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Get-Item -LiteralPath $target | Select-Object FullName,Length
+$built = Get-Item -LiteralPath $target
+if (-not $DesktopCheck) {
+    $version = ([Version]$built.VersionInfo.FileVersion).ToString(3)
+    $versioned = Join-Path $out.FullName ("MalodyKeyBridge-" + $version + "-皮肤双向转换器.exe")
+    Copy-Item -LiteralPath $target -Destination $versioned -Force -ErrorAction Stop
+}
+$built | Select-Object FullName,Length

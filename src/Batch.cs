@@ -19,17 +19,19 @@ namespace KeySkin
         public bool HasStock => Source == SkinFormat.Malody4;
         public bool HasCut => V || Osu;
         public bool HasThickness => !Same && !Osu && Source != SkinFormat.OsuMania;
-        public string Label => Same ? "同版本调整" : V && Four ? "4.x + V" : V ? "Malody V" : Four ? "Malody 4.x" : "osu!mania";
+        public string Label => Same ? (V ? "调整 V" : Four ? "调整 4.x" : "调整 osu!") : V && Four ? "4.x + V" : V ? "Malody V" : Four ? "Malody 4.x" : "osu!mania";
 
         public Route(SkinFormat source, ConvertTarget target)
         {
             Source = source;
             bool from4 = source == SkinFormat.Malody4, fromV = source == SkinFormat.MalodyV;
             bool mania = source == SkinFormat.OsuMania;
-            Same = target == ConvertTarget.LnCutOnly;
+            Same = target == ConvertTarget.LnCutOnly || (target == ConvertTarget.Malody4 && from4) ||
+                   (target == ConvertTarget.MalodyV && fromV) ||
+                   (target == ConvertTarget.OsuMania && mania);
             if (Same)
             {
-                if (from4) Error = "4.x 不支持同版本调整";
+                Four = from4;
                 V = fromV;
                 Osu = mania;
                 return;
@@ -39,15 +41,15 @@ namespace KeySkin
             Four = target == ConvertTarget.Malody4 || both || auto && !from4;
             Osu = target == ConvertTarget.OsuMania;
             if (both && !mania) Error = "双版本输出需要 osu!mania 输入";
-            else if (V && fromV || Four && from4 || Osu && mania)
-                Error = "与目标格式相同，请更换目标";
+
         }
 
-        public string Blocked(bool cut, bool sim)
+        public string Blocked(bool cut, bool sim, bool hands=false)
         {
             if (Error != null) return Error;
-            if (Same && !cut && !(V && sim))
-                return V ? "请选择面尾缩短或计分显示" : "调整 osu!mania 需开启面尾缩短";
+            if (Same && Four && !hands) return "已是 4.x 皮肤，开启小手手模式即可调整";
+            if (Same && !cut && !(V && sim) && !((V || Four) && hands))
+                return V ? "已是 V 皮肤，开启小手手模式、面尾缩短、计分或判定条即可调整" : "已是 osu! 皮肤，开启面尾缩短即可调整";
             return null;
         }
 
@@ -61,7 +63,7 @@ namespace KeySkin
         public JudgeMode Judge;
         public string Stock, Output;
         public double Aspect;
-        public int? Thickness;
+        public int? Thickness, Hands;
         public bool Native;
         public double? Cut;
         public OsuSimOptions Sim;
@@ -73,13 +75,14 @@ namespace KeySkin
         public Conversion.Result ConvertOne(Job job, Action<string> log)
         {
             var route = new Route(job.Format, Target);
-            string error = route.Blocked(Cut.HasValue, Sim.HasAnyOutput);
+            string error = route.Blocked(Cut.HasValue, Sim.HasAnyOutput, Hands.HasValue);
             if (error != null) throw new InvalidOperationException(error);
             bool native = route.HasNative && Native;
-            return Conversion.Convert(job.Path, Output, Target, log,
-                Conversion.Factor(job.Format,Target,native,route.HasThickness ? Thickness : null), Aspect,
+            var effTarget = route.Same && !route.Four ? ConvertTarget.LnCutOnly : Target;
+            return Conversion.Convert(job.Path, Output, effTarget, log,
+                Conversion.Factor(job.Format, effTarget, native, route.HasThickness ? Thickness : null), Aspect,
                 route.HasStock ? Stock : null, native, route.HasJudge ? Judge : JudgeMode.AutoDerive,
-                route.HasCut ? Cut : null, route.HasSim && Sim.HasAnyOutput ? Sim.Clone() : null);
+                route.HasCut ? Cut : null, route.HasSim && Sim.HasAnyOutput ? Sim.Clone() : null, route.Osu ? null : Hands);
         }
     }
 
@@ -106,7 +109,7 @@ namespace KeySkin
                 return string.Join(" / ",keys.Select(k => k + "K"));
             }
         }
-        public string Details => Block ?? Failure ?? (KeyText + "   →   " + Route.Label);
+        public string Details => Block ?? Failure ?? (KeyText + " → " + Route.Label);
         public string Tip => Path + "\n" + Details + (Keys.Length > OutputKeys.Length ? "\n跨版本仅导出 3K 至 10K。" : "") +
             (ProbeNote == null ? "" : "\n" + ProbeNote)
             + (Written.Count == 0 ? "" : "\n" + string.Join("\n",Written));
@@ -156,10 +159,6 @@ namespace KeySkin
             return path;
         }
 
-        public static string[] VEntries(Archive ar) => ar.HasOwn("info.asm") ? new[]{"info.asm"} : ar.Names
-            .Where(n => Program.InputName(n).Equals("info.asm", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(n => n.Count(c => c=='/')).ThenBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray();
-
         // Metadata is advisory. A broken variant must not exclude other K modes.
         public static Job Read(string path, double aspect)
         {
@@ -174,7 +173,7 @@ namespace KeySkin
                     else if (job.Format == SkinFormat.OsuMania)
                         keys = new OsuSkin(ar,job.Name).Mania.Keys;
                     else
-                        keys = VEntries(ar).Select(n => new VMsg(ar.Read(n,16<<20)).M(1).M(7).I(4));
+                        keys = ar.VKeyEntries(note => job.ProbeNote=note).Select(e => e.Key);
                     job.Keys = keys.Where(k => k > 0).Distinct().OrderBy(k => k).ToArray();
                 }
             }

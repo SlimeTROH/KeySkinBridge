@@ -128,7 +128,7 @@ do
             if finished then return end
             update(...)
             if notePool and collectgarbage then
-                collectgarbage('step',12)
+                CLEANUP_STEP
             end
         end
     end
