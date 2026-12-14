@@ -160,5 +160,22 @@ function Verify(strips)
  a.anchorMin.x=0;a.view.szw=data(600,true);a.view.holdHeadType=3;a.view.cpx.headType=3
  callbacks.draw();assert(a.view.cpx.headType==0,'single-body branch ignores the hold stop flag')
  judge(a,1,2,1);assert(a.view.cex,'single-body press hides the whole sprite')
+ -- A real short hold ends on a key-up while the head is still approaching.
+ local time=940
+ Game.Time=function()return time end
+ a.anchorMin.x=1/6;a.view.szw=data(1000,true)
+ a.view.szw.start.Offset=1000
+ a.view.szw['end'].Offset=1040
+ a.view.cpx={headType=3,headRatio=0,isHolding=true}
+ a.view.holdHeadType=3;a.view.cex=false
+ callbacks.draw()
+ event=typed({bhs=a.view.szu,HitX=function()return 2 end,JudgeResult=function()return 2 end,
+    NoteType=function()return 2 end,Time=function()return 940 end,
+    Offset=function()return 60 end,NoteTime=function()return 1000 end})
+ OnHit()
+ time=960;judge(a,2,2,0)
+ assert(not a.view.cex,'early release must not erase the approaching cap')
+ time=999;callbacks.draw();assert(not a.view.cex,'early cap left before the line')
+ time=1000;callbacks.draw();assert(a.view.cex,'completed early hold did not retire')
  OnRetry();Init();OnFinish();assert(not callbacks.draw,'remove the listener')
 end

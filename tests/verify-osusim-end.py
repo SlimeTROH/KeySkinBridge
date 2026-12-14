@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as d:
         assert not any(n.startswith("kb_osu_j1-") for n in z.namelist())
         mods = modules(z)
         tick_names = [name(m) for m in mods if name(m).startswith("kb_hb_t")]
-        assert len(tick_names)==80 and set(tick_names)=={f"kb_hb_t{i}" for i in range(1,81)}
+        assert len(tick_names)==60 and set(tick_names)=={f"kb_hb_t{i}" for i in range(1,61)}
         fallback, = [m for m in mods if name(m)=="kb_native_judge"]
         images = msg(fallback[9][0])[1]
         assert len(images)==4

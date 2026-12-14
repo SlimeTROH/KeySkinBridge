@@ -10,7 +10,7 @@ do
     local ready=false
     local poolField,versionField,lastPool,lastVersion,lastCount
     local pending,live={},{}
-
+    local early={}
     local function field(obj,name)
         local f=fields[name]
         if not f then
@@ -19,6 +19,22 @@ do
             f=assert(f,'missing note field '..name);fields[name]=f
         end
         return f
+    end
+
+    -- Hold_End may be sent before a short head reaches the line. Delay
+    -- only the view's retirement, never the engine's hold or score state.
+    local function deferEarlyEnd(view,note)
+        local e=early[view]
+        if not e then return end
+        if e.note~=note then early[view]=nil;return end
+        local done=field(view,'cex')
+        if Game:Time()>=e.start then
+            if e.retired then done:SetValue(view,true) end
+            early[view]=nil
+        elseif done:GetValue(view) then
+            e.retired=true
+            done:SetValue(view,false)
+        end
     end
 
     local function configure(view,rule)
@@ -39,7 +55,8 @@ do
                 field(view,'cex'):SetValue(view,true);watch[view]=nil
             end
         end
-        if not watch[view] then pending[view]=nil end
+        deferEarlyEnd(view,note)
+        if not watch[view] and not early[view] then pending[view]=nil end
     end
 
     local function allocated()
@@ -67,7 +84,7 @@ do
         if lastCount and (count<lastCount or pool~=lastPool) then
             items,live={},{}
             pending={}
-            if pool~=lastPool then watch={} end
+            if pool~=lastPool then watch,early={},{} end
         end
         local n=0
         for i=0,count-1 do
@@ -92,13 +109,13 @@ do
                     if watch[view] and watch[view]~=note then watch[view]=nil end
                     if entry.hold and rule and rule.hold then configure(view,rule) end
                 end
-                if watch[view] then
+                if watch[view] or early[view] then
                     pending[view]=entry.note
                     follow(view,entry.note)
                 else pending[view]=nil end
             else
                 entry.lane,entry.note,entry.hold=nil,nil,nil
-                if view then watch[view]=nil;pending[view]=nil end
+                if view then watch[view]=nil;pending[view]=nil;early[view]=nil end
             end
         end
         lastPool,lastVersion,lastCount=pool,version,count
@@ -144,7 +161,7 @@ do
 
     function Init()
         if prevInit then prevInit() end
-        detach();fields,items,watch={},{},{}
+        detach();fields,items,watch,early={},{},{},{}
         local ok,err=pcall(function()
             xlua.load_assembly('Assembly-CSharp')
             root=assert(CS.UnityEngine.GameObject.Find(
@@ -180,7 +197,11 @@ do
         -- bgj.uqk (0x35AE65) leaves carrier/HitX stale when Hold_End carries no
         -- basic grade bits (grade==0). V's native PlayNoteKey.OnHit already retired it.
         local grade=event:JudgeResult()
-        if grade==0 then return end
+        if grade==0 then
+            -- Do not trust the stale carrier or lane on this notification.
+            for view in pairs(early) do deferEarlyEnd(view,field(view,'szw'):GetValue(view)) end
+            return
+        end
         local rule=lanes[event:HitX()]
         if not rule then return end
         local hold=event:NoteType()==2
@@ -210,6 +231,15 @@ do
                     pending[view]=note
                 end
             end
+            if grade>=1 and grade<=3 and event.Offset and event:Offset()>0 then
+                local note=field(view,'szw'):GetValue(view)
+                local start=note and note.start and note.start.Offset
+                if start and Game.Time and Game:Time()<start and math.abs(event:NoteTime()-start)<2 then
+                    early[view]={note=note,start=start}
+                    pending[view]=note
+                    deferEarlyEnd(view,note)
+                end
+            end
         elseif grade==4 or (rule.flags%2==0 and grade>=1 and grade<=3) then
             finished:SetValue(view,false)
         end
@@ -229,11 +259,11 @@ do
     function OnRetry()
         if notePool then notePool.items,notePool.count,notePool.live=nil,nil,nil end
         pending,live,lastPool,lastVersion,lastCount={},{},nil,nil,nil
-        items,watch={},{}
+        items,watch,early={},{},{}
         if prevRetry then prevRetry() end
     end
     function OnFinish(...)
-        ready=false;detach();items,fields,watch={},{},{}
+        ready=false;detach();items,fields,watch,early={},{},{},{}
         root,layer=nil,nil
         if prevFinish then return prevFinish(...) end
     end

@@ -57,7 +57,7 @@ for i=0,239 do
              localPosition=vec(0,travel*.6),anchorMin=vec((i%6)/6,0),
              offsetMin=vec(0,.6*travel),offsetMax=vec(0,.8*travel)}
     n.view={GetType=gettype,szw={GetType=gettype,['end']={}},
-            szu={gea={displayY=632.5*3},gef={displayY=632.5*3.2},sya=1,ikf=10,ikk=500}}
+            szu={gea={displayY=632.5*3},gef={displayY=632.5*3.2},sya=1,ikf=10+i*100,ikk=500+i*100}}
     function n:GetComponent() return self.view end
     function n:Equals(o) return o==self end
     local child={Head=part(),Tail=part(),Body=part()}
@@ -96,19 +96,26 @@ if check then
     function Game:Time() return now end
     local ev={Type=function() return typeId end,HitX=function() return 1 end}
     function Game:InputEvent() return ev end
+    -- The next hold shares the lane and falls within the old 200 ms
+    -- lookahead. Neither its press nor release belongs to that hold.
+    pool[6].view.szu.ikf=100
+    pool[6].view.szu.ikk=520
+    pool[6].view.szw={GetType=gettype,['end']={}}
+    list._version=3
+    tick()
     OnInput()
     screen.width=1330
     tick()
     typeId,now=3,491
     OnInput();Update();tick()
-    assert(pool[0].localScale.x==0 and pool[1].localScale.x==1,'release after resize')
+    assert(pool[0].localScale.x==0 and pool[1].localScale.x==1 and pool[6].localScale.x==1,'release after resize or premature neighbor retirement')
     pool[0].view.szw={GetType=gettype,['end']={}}
-    list._version=3
+    list._version=4
     tick()
     assert(pool[0].localScale.x==1,'release must not leak to next hold')
 end
 for i=0,239 do pool[i].gameObject.activeInHierarchy=false end
-list._version=4
+list._version=5
 tick()
 measure('inactive',10000)
 if check then assert(calls==0,'idle scrolling cost') end
@@ -119,3 +126,61 @@ for rev in ([sys.argv[2], None] if len(sys.argv) > 2 else [None]):
     print(rev or 'current', flush=True)
     run(dll, harness+'\nfunction bench(check)\n'+bench+'\nend\n'+script(rev)
         +'\nbench('+('false' if rev else 'true')+')')
+
+# V dynamic visuals return offsets in elapsed-distance units. Deliberately
+# make displayY and runtime headY differ by a large origin to catch a second
+# subtraction at the old 20% boundary on non-linear and ordinary tracks.
+motion = r"""
+local scale,now,nonlinear=1.5,0,true
+local current=10000
+local layer={GetType=view.GetType, tai={_version=1,GetType=view.GetType},
+    onAfterUpdate={AddListener=function(self,f) self.draw=f end,RemoveListener=function() end},
+    CalculateDeltaY=function(_,y,hs) return (y-current)*hs*scale end}
+function root:GetComponent()return layer end
+function root:Equals(o)return self==o end
+function note:Equals(o)return self==o end
+function widget:GetNoteDistanceFromDeltaY(dy)
+    return dy*(nonlinear and (1+dy*.001) or 1)
+end
+CS.UnityEngine.Events={UnityAction=function(f)return f end}
+local clock={DisplayTime=0}
+CS.Malody.Play.bmp=clock
+local visual={IsValid=true,GetDelta=function(_,ms,display,hs,post)
+    assert(math.abs(post-1.5)<1e-6 and hs==2)
+    return (ms-display)*.5*hs
+end}
+view.szu={gea={displayY=18000,offset=2000},gef={displayY=19000,offset=2300},
+          syf=0,sya=2,ikf=2000,ikk=2300,sye={DynamicScrollVisual=visual}}
+view.szw={GetType=view.GetType,['end']={}}
+view.ces=true;view.cpx={headY=0,headDeltaY=0,headRatio=0,isHolding=false}
+note.localScale=vec(1,1,1)
+body.renderer.enabled=true
+Init()
+local function frame(t,held,expected)
+    clock.DisplayTime=2000-t*632.5/scale
+    view.cpx.headRatio=held and .2 or 0
+    view.cpx.isHolding=held
+    view.cpx.headDeltaY=held and 0 or 2000-clock.DisplayTime
+    view.cpx.headY=view.cpx.headDeltaY
+    note.offsetMin.y=expected*632.5
+    note.offsetMax.y=note.offsetMin.y+450
+    layer.onAfterUpdate.draw()
+    CS.UnityEngine.Camera.onPreCull(camera)
+    local h=legacyNoteGeometry(0,note)
+    assert(h and math.abs(h[2]-(.13+.87*expected)*720)<.001,'head jumped: '..t)
+end
+for _,v in ipairs({.85,.205,.201,.199,.15,.04,.001,0,-.04}) do frame(v,false,v) end
+frame(-.08,true,0)
+nonlinear=false
+frame(.21,false,.21);frame(.19,false,.19);frame(-.1,true,0)
+nonlinear=true
+view.szu.sye=nil
+view.szu.gea.displayY=current+632.5*.15/(2*scale)
+view.szu.gef.displayY=view.szu.gea.displayY+100
+view.szw={GetType=view.GetType,['end']={}}
+layer.tai._version=2
+frame(.35,false,.15)
+OnFinish()
+"""
+run(dll,harness+'\n'+script()+'\n'+motion)
+print('Dynamic hold approach, freeze, native linear and slot reuse OK')

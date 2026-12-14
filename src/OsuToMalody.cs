@@ -1086,7 +1086,7 @@ namespace KeySkin
         }
 
         public static Conversion.Result Convert(string input, string output, ConvertTarget target, Action<string> log,
-            double compensation = 0, double aspect = 16d / 9, bool nativeNotes = false, JudgeMode judgeMode = JudgeMode.AutoDerive, double? lnCutPx = null, OsuSimOptions osuSim = null, int? hands = null)
+            double compensation = 0, double aspect = 16d / 9, bool nativeNotes = false, JudgeMode judgeMode = JudgeMode.AutoDerive, double? lnCutPx = null, OsuSimOptions osuSim = null, int? hands = null, TopCover cover=null)
         {
             string fullInput = Path.GetFullPath(input);
             if (File.Exists(fullInput) && Path.GetFileName(fullInput).Equals("skin.ini", StringComparison.OrdinalIgnoreCase))
@@ -1120,9 +1120,9 @@ namespace KeySkin
                 string tempToDelete = null, vTempToDelete = null;
                 try
                 {
-                    string mszPath = builder.WriteMsz(outDir, stem, supportedKeys, out tempToDelete, keepFinalMsz: want4x && !(hands<100), log: log);
-                    if (want4x && hands<100)
-                        result.Files.AddRange(SmallHands.Legacy(mszPath,outDir,log,aspect,hands.Value,null,stem).Files);
+                    string mszPath = builder.WriteMsz(outDir, stem, supportedKeys, out tempToDelete, keepFinalMsz: want4x && !(hands<100) && cover==null, log: log);
+                    if (want4x && (hands<100 || cover!=null))
+                        result.Files.AddRange(SmallHands.Legacy(mszPath,outDir,log,aspect,hands??100,null,stem,cover).Files);
                     else if (want4x) result.Files.Add(mszPath);
                     if (builder.DetectedSourceLnCut > 0.5)
                     {
@@ -1150,7 +1150,7 @@ namespace KeySkin
                             // Keep V logs compact & avoid echoing internal temp filename
                             if (msg.Contains(".keyskin-osu-")) return;
                             log(msg);
-                        }, compensation, aspect, null, nativeNotes, customTitle: osu.Name, customStem: stem, lnCutPx: lnCutPx, osuSim: osuSim, judgeSets: builder.judgeSets, judgeMode: judgeMode, hands:hands);
+                        }, compensation, aspect, null, nativeNotes, customTitle: osu.Name, customStem: stem, lnCutPx: lnCutPx, osuSim: osuSim, judgeSets: builder.judgeSets, judgeMode: judgeMode, hands:hands,cover:cover);
                         result.Files.AddRange(vRes.Files);
                         result.Failed += vRes.Failed;
                     }

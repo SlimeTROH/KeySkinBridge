@@ -343,7 +343,9 @@ namespace KeySkin
             return result;
         }
 
-        public const int MobileHitBarTicks = 80;
+        public const int MobileHitBarTicks = 60;
+        // Strip all slots from v2.1.10–12 when updating an existing package.
+        const int LegacyHitBarTicks = 80;
 
         static readonly HashSet<string> ManagedModuleNames = BuildManagedModuleNames();
 
@@ -357,7 +359,7 @@ namespace KeySkin
                 "kb_hb_bg", "kb_hb_r", "kb_hb_avg",
                 VarEnable, VarOd, VarUseOsuOd, VarScoreMode, VarScoreV2, "Osu 尾判模式 (auto/on/off)", "Osu 尾判模式 (开启Turbo尾判时勾选)", VarShowRatio, VarShowJudgeCnt, "显示 Osu 判定计数 (MAX~Miss)", VarJudge6, VarReplaceCombo, "Osu 连击原地替换原连击 (隐藏原连击)", "显示 Osu 连击 (不涨长条连击)", "显示 Osu 连击 (独立显示)", "Osu 连击同步 (防长条乱加连)", VarResultCard, VarShowHitBar, VarHitBarScale, VarLnCut
             };
-            for (int i = 1; i <= MobileHitBarTicks; i++) set.Add("kb_hb_t" + i);
+            for (int i = 1; i <= LegacyHitBarTicks; i++) set.Add("kb_hb_t" + i);
             return set;
         }
 

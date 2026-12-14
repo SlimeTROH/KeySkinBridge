@@ -66,13 +66,14 @@ engine = r"""
         reset_state()
         node_score,node_acc,node_combo=proxy,proxy,proxy
         hb.modMode=true; hb.mTicks={}; hb.mAvg=proxy
-        for i=1,20 do hb.mTicks[i]={mod=proxy,la=0} end
+        local cap=HIT_HISTORY or 20
+        for i=1,cap do hb.mTicks[i]={mod=proxy,la=0} end
         for j=1,100 do
             now=j*60
             for c=1,6 do apply_grade(1,false);push_hit_bar(0,1) end
             Update()
         end
-        assert(counts[1]==600 and hb.activeCount==20 and hb.avgCount==20 and hb.normSum==0)
+        assert(counts[1]==600 and hb.activeCount==cap and hb.avgCount==cap and hb.normSum==0)
         return writes
     end
 """
@@ -149,42 +150,45 @@ run(dll, inject(read("OsuSim"), r"""
     CS={}; hb.rootGo={}; hb.halfSpan=160
     hb.ticks={}; hb.gradeCol={1,2,3,4,5,6}
     hb.avgRt=target(); hb.avgCg={}; hb.posVec={x=0,y=0}; hb.avgVec={x=0,y=12.5}
-    for i=1,80 do
+    for i=1,HIT_HISTORY do
         hb.ticks[i]={rt=target(),img={},cg={}}
     end
     for j=1,100 do
-        for i=1,80 do push_hit_bar(i%2==0 and 40 or -40,1) end
+        for i=1,HIT_HISTORY do push_hit_bar(i%2==0 and 40 or -40,1) end
         flush_hit_bar(j*20,false)
     end
-    assert(writes==81 and hb.avgRt.x==0 and hb.avgRt.y==12.5)
+    assert(HIT_HISTORY==60 and writes==61 and hb.avgRt.x==0 and hb.avgRt.y==12.5)
     assert(hb.ticks[1].rt.x==40 and hb.ticks[2].rt.x==-40)
     reset_hit_bar()
     push_hit_bar(40,3);flush_hit_bar(1,false)
     assert(hb.avgRt.x==-40 and hb.ticks[1].img.color==3)
-    for i=1,80 do push_hit_bar(0,6) end
+    for i=1,HIT_HISTORY do push_hit_bar(0,6) end
     flush_hit_bar(20,false)
-    assert(hb.avgCount==0 and hb.avgCg.alpha==0)
+    assert(hb.avgCount==1 and hb.avgRt.x==-40 and hb.activeCount==1)
     reset_hit_bar()
     hb.halfSpan=127.5
     local seen={}
-    for i=1,80 do
-        local ms=(i-40.5)/4
+    for i=1,HIT_HISTORY do
+        local ms=(i-30.5)/4
         push_hit_bar(ms,1)
         local px=hb.ticks[i].rt.x
         assert(not seen[px] and math.abs(px+ms/127.5*160)<1e-6)
         seen[px]=true
     end
     flush_hit_bar(500,true)
-    assert(hb.activeCount==80 and hb.avgCount==80 and math.abs(hb.avgRt.x)<1e-6)
-    flush_hit_bar(1600,true)
-    assert(hb.ticks[1].la==1 and hb.ticks[80].la==1)
-    flush_hit_bar(3100,true)
-    assert(hb.ticks[1].la==0.5 and hb.ticks[80].la==0.5)
-    flush_hit_bar(4400,true)
-    assert(hb.ticks[1].la>0 and hb.ticks[80].la>0 and hb.activeCount==80)
-    flush_hit_bar(4500,true)
-    assert(not hb.dirty and hb.activeCount==0 and hb.avgCount==0 and hb.avgCg.alpha==0)
-    for i=1,80 do assert(not hb.ticks[i].alive and hb.ticks[i].la==0) end
+    assert(hb.activeCount==60 and hb.avgCount==60 and math.abs(hb.avgRt.x)<1e-6)
+    local oldest=hb.ticks[1].la
+    assert(oldest>0 and oldest<hb.ticks[30].la and hb.ticks[30].la<hb.ticks[60].la)
+    flush_hit_bar(60000,true)
+    assert(not hb.dirty and hb.ticks[1].la==oldest and hb.ticks[60].la==1 and hb.activeCount==60)
+    local first=hb.ticks[1].norm
+    push_hit_bar(-63.75,1);flush_hit_bar(60010,true)
+    assert(hb.activeCount==60 and hb.avgCount==60 and hb.head==2 and hb.lastIdx==1)
+    assert(hb.ticks[1].la==1 and hb.ticks[1].norm==.5 and hb.ticks[2].la==oldest)
+    assert(math.abs(hb.avgRt.x-(.5-first)/60*160)<1e-6)
+    reset_hit_bar()
+    assert(hb.avgCount==0 and hb.activeCount==0 and hb.avgCg.alpha==0)
+    for i=1,60 do assert(not hb.ticks[i].alive and hb.ticks[i].la==0) end
     local event={Type=function()return 1 end,HitX=function()return 1 end,Time=function()return 664 end}
     Game={Time=function()return 676 end,InputEvent=function()return event end}
     active,use_independent_engine=true,true
@@ -195,7 +199,7 @@ run(dll, inject(read("OsuSim"), r"""
     OnInput();assert(eventTime==664 and mob.pressRaw[1]==664)
     event.Time=nil;OnInput();assert(eventTime==676)
     event.Time=function()return 0 end;OnInput();assert(eventTime==676)
-    print("event clock, 80 distinct fractional offsets, fade and idle OK")
+    print("event clock, 60 fractional offsets, rollover, rest and reset OK")
 """))
 
 
@@ -208,7 +212,7 @@ run(dll, inject(read("OsuSim"), r"""
     Game={Time=function()return now end,ChartInfo=function()return 1 end,
           HitEvent=function()return event end,Log=function(_,s)error(s)end}
     hb.modMode=true;hb.mTicks={};hb.mAvg={};hb.mHalfW=160
-    for i=1,80 do hb.mTicks[i]={mod={},la=0} end
+    for i=1,HIT_HISTORY do hb.mTicks[i]={mod={},la=0} end
     local function start(mode,tail,independent)
         active=true;use_independent_engine=independent
         has_tail_judge=tail; is_score_v2=mode~=1;is_lazer=mode==3
@@ -247,11 +251,15 @@ run(dll, inject(read("OsuSim"), r"""
             assert(math.abs(hb.normSum-(expected-12)/W.meh)<1e-6)
             flush_hit_bar(2200,true)
             assert(hb.mTicks[1].mod.Alpha==100 and hb.mTicks[2].mod.Alpha==100)
-            flush_hit_bar(4988,true)
-            assert(hb.mTicks[1].mod.Alpha==0 and hb.mTicks[2].mod.Alpha>0 and hb.avgCount==1)
-            assert(math.abs(hb.mAvg.X-160*expected/W.meh)<1e-6)
-            flush_hit_bar(6060,true)
-            assert(hb.activeCount==0 and not hb.dirty and hb.mAvg.Alpha==0)
+            flush_hit_bar(60000,true)
+            assert(hb.mTicks[1].mod.Alpha==100 and hb.mTicks[2].mod.Alpha==100 and hb.avgCount==2)
+            assert(math.abs(hb.mAvg.X-160*(expected-12)/W.meh/2)<1e-6)
+            for i=1,59 do push_hit_bar(0,1) end
+            flush_hit_bar(60020,true)
+            assert(hb.activeCount==60 and hb.avgCount==60 and not hb.dirty and hb.mTicks[2].mod.Alpha==16)
+            assert(math.abs(hb.mAvg.X-160*expected/W.meh/60)<1e-6)
+            OnRetry()
+            assert(hb.activeCount==0 and hb.mAvg.Alpha==0)
         end
         start(mode,false,true)
         hit(1,12);hit(3,60)

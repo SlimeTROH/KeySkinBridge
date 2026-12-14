@@ -64,7 +64,7 @@
                 </Viewbox>
                 <TextBlock Text="KeySkinBridge" FontFamily="Segoe UI" FontSize="18" FontWeight="DemiBold" VerticalAlignment="Center" Margin="9,0,8,1"/>
                 <Border Background="#222939" CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
-                    <TextBlock Text="2.1.10" FontFamily="Segoe UI" FontWeight="DemiBold" Foreground="#B8C1D7" FontSize="11"/>
+                    <TextBlock Text="2.1.13" FontFamily="Segoe UI" FontWeight="DemiBold" Foreground="#B8C1D7" FontSize="11"/>
                 </Border>
                 <Border Background="{StaticResource Inset}" BorderBrush="#262D3D" BorderThickness="1" CornerRadius="9" Padding="3" Margin="20,0,0,0" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
@@ -151,8 +151,18 @@
                                 <Border Background="#2D2333" CornerRadius="4" Padding="6,2" Margin="2"><TextBlock FontSize="10.5" Foreground="#F2A9D3" Text="osu!"/></Border>
                             </WrapPanel>
                         </StackPanel>
-                        <ListBox x:Name="Jobs" Visibility="Collapsed" BorderThickness="0" Background="Transparent" SelectionMode="Extended"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingStackPanel.VirtualizationMode="Recycling">
+                        <ListBox x:Name="Jobs" Visibility="Collapsed" Background="Transparent" SelectionMode="Extended"
+                                 VirtualizingStackPanel.VirtualizationMode="Recycling">
+                            <!-- Keep the card visible when WPF disables the queue during import or conversion. -->
+                            <ListBox.Template>
+                                <ControlTemplate TargetType="ListBox">
+                                    <ScrollViewer Background="{TemplateBinding Background}" Focusable="False"
+                                                  CanContentScroll="True" VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsPresenter/>
+                                    </ScrollViewer>
+                                </ControlTemplate>
+                            </ListBox.Template>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Grid ToolTip="{Binding Tip}">
@@ -328,6 +338,45 @@
                                     </StackPanel>
                                 </Grid>
 
+                                <Border x:Name="ShadeCard" Background="#131C24" BorderBrush="#283D47" BorderThickness="1" CornerRadius="10" Padding="11,9" Margin="0,12,0,0">
+                                    <StackPanel>
+                                        <CheckBox x:Name="Shade" Content="上隐遮挡" FontSize="13" ToolTip="用黑色矩形遮挡轨道上方，不改变判定和触区"/>
+                                        <StackPanel x:Name="ShadeOptions" Visibility="Collapsed">
+                                            <DockPanel Margin="0,5,0,0">
+                                                <TextBlock Width="72" Text="高度" Foreground="#CAD4E4" VerticalAlignment="Center" FontSize="12"/>
+                                                <TextBlock DockPanel.Dock="Right" Width="43" TextAlignment="Right" Text="{Binding ElementName=ShadeHeight, Path=Value, StringFormat={}{0:0}%}" VerticalAlignment="Center" Foreground="{StaticResource Mint}"/>
+                                                <Slider x:Name="ShadeHeight" AutomationProperties.Name="上隐高度" Minimum="1" Maximum="100" Value="30" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource MintSlider}"/>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,5,0,0">
+                                                <TextBlock Width="72" Text="宽度" Foreground="#CAD4E4" VerticalAlignment="Center" FontSize="12"/>
+                                                <TextBlock DockPanel.Dock="Right" Width="43" TextAlignment="Right" Text="{Binding ElementName=ShadeWidth, Path=Value, StringFormat={}{0:0}%}" VerticalAlignment="Center" Foreground="{StaticResource Mint}"/>
+                                                <Slider x:Name="ShadeWidth" AutomationProperties.Name="上隐宽度" Minimum="1" Maximum="100" Value="60" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource MintSlider}"/>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,5,0,0">
+                                                <TextBlock Width="72" Text="下沿渐变" Foreground="#CAD4E4" VerticalAlignment="Center" FontSize="12"/>
+                                                <TextBlock DockPanel.Dock="Right" Width="43" TextAlignment="Right" Text="{Binding ElementName=ShadeFade, Path=Value, StringFormat={}{0:0}%}" VerticalAlignment="Center" Foreground="{StaticResource Mint}"/>
+                                                <Slider x:Name="ShadeFade" AutomationProperties.Name="上隐下沿渐变" Minimum="0" Maximum="100" Value="25" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource MintSlider}"/>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,5,0,0">
+                                                <TextBlock Width="72" Text="不透明度" Foreground="#CAD4E4" VerticalAlignment="Center" FontSize="12"/>
+                                                <TextBlock DockPanel.Dock="Right" Width="43" TextAlignment="Right" Text="{Binding ElementName=ShadeOpacity, Path=Value, StringFormat={}{0:0}%}" VerticalAlignment="Center" Foreground="{StaticResource Mint}"/>
+                                                <Slider x:Name="ShadeOpacity" AutomationProperties.Name="上隐不透明度" Minimum="0" Maximum="100" Value="100" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource MintSlider}"/>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,5,0,0">
+                                                <TextBlock Width="72" Text="左右位置" Foreground="#CAD4E4" VerticalAlignment="Center" FontSize="12"/>
+                                                <TextBlock DockPanel.Dock="Right" Width="43" TextAlignment="Right" Text="{Binding ElementName=ShadeX, Path=Value, StringFormat={}{0:0}%}" VerticalAlignment="Center" Foreground="{StaticResource Mint}"/>
+                                                <Slider x:Name="ShadeX" AutomationProperties.Name="上隐左右位置" Minimum="0" Maximum="100" Value="50" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource MintSlider}"/>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,5,0,0">
+                                                <TextBlock Width="72" Text="上下位置" Foreground="#CAD4E4" VerticalAlignment="Center" FontSize="12"/>
+                                                <TextBlock DockPanel.Dock="Right" Width="43" TextAlignment="Right" Text="{Binding ElementName=ShadeY, Path=Value, StringFormat={}{0:0}%}" VerticalAlignment="Center" Foreground="{StaticResource Mint}"/>
+                                                <Slider x:Name="ShadeY" AutomationProperties.Name="上隐上下位置" Minimum="0" Maximum="100" Value="0" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource MintSlider}"/>
+                                            </DockPanel>
+                                            <TextBlock Style="{StaticResource Hint}" FontSize="11.5" Margin="0,6,0,0" Text="位置按剩余空间计算。左右 50% 居中，上下 0% 贴顶。渐变设为 0% 可得到硬边。"/>
+                                            <Button x:Name="ResetShade" Content="恢复默认遮挡" Style="{StaticResource Quiet}" MinHeight="26" FontSize="12" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
                                 <Border x:Name="HandsCard" Margin="0,12,0,0" Padding="11,9" CornerRadius="10" Background="#131C24" BorderBrush="#283D47" BorderThickness="1">
                                     <StackPanel>
                                         <DockPanel>

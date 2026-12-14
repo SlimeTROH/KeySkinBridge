@@ -305,8 +305,9 @@ namespace KeySkin
             if(!Regex.IsMatch(text,@"(?i)(?<!\d)"+Keys+@"k\b")) text+=" ["+Keys+"K]";
             return text;
         }
-        void Save(string output,Action<string> log,Conversion.Result result,int? hands=null)
+        void Save(string output,Action<string> log,Conversion.Result result,int? hands=null,TopCover shade=null)
         {
+            if(shade!=null) Modules.RemoveAll(m=>Label(m)==TopCover.Name && m.M(7).S(1)==TopCover.File);
             string title=Title(Path.GetFileNameWithoutExtension(archive.Filename));
             string name=Regex.Replace(title,@"[<>:""/\\|?*\x00-\x1f]","_").Trim(' ','.');
             if(name.Length>75) name=name.Substring(0,75).TrimEnd();
@@ -394,9 +395,9 @@ namespace KeySkin
                     var parsed=new Mui(check,"script-key-"+Keys+"K.mui",Keys,Width/Height);
                     if(!parsed.Parts.ContainsKey("note-1")) throw new InvalidDataException("旧版入口复读失败。");
                 }
-                if(hands<100)
+                if(hands<100 || shade!=null)
                 {
-                    result.Files.AddRange(SmallHands.Legacy(tmp,output,log,Width/Height,hands.Value,null,name).Files);
+                    result.Files.AddRange(SmallHands.Legacy(tmp,output,log,Width/Height,hands??100,null,name,shade).Files);
                     return;
                 }
                 var target=Conversion.Commit(tmp,output,name,".msz");
@@ -480,7 +481,7 @@ namespace KeySkin
                 throw new InvalidDataException(lastReason??"当前仅支持 2D 直轨皮肤转为 osu!mania。");
             return result;
         }
-        public static Conversion.Result ConvertPackage(string input,string output,Action<string> log,double aspect,double compensation,double? lnCutPx=null,int? hands=null)
+        public static Conversion.Result ConvertPackage(string input,string output,Action<string> log,double aspect,double compensation,double? lnCutPx=null,int? hands=null,TopCover shade=null)
         {
             string path=Path.GetFullPath(input);
             if(File.Exists(path) && Path.GetFileName(path).Equals("info.asm",StringComparison.OrdinalIgnoreCase)) path=Path.GetDirectoryName(path);
@@ -491,7 +492,7 @@ namespace KeySkin
                 if(entries.Length==0) throw new InvalidDataException("没有找到 V 皮肤布局 info.asm。");
                 foreach(string entry in entries)
                 {
-                    try { new ReverseSkin(archive,entry,aspect,compensation,for4xRuntime:true,lnCutPx:lnCutPx).Save(Path.GetFullPath(output),log,result,hands); }
+                    try { new ReverseSkin(archive,entry,aspect,compensation,for4xRuntime:true,lnCutPx:lnCutPx).Save(Path.GetFullPath(output),log,result,hands,shade); }
                     catch(Exception e) when(entries.Length>1 && !(e is OutOfMemoryException))
                     { ++result.Failed;log("  失败  "+entry+"　"+e.Message); }
                 }

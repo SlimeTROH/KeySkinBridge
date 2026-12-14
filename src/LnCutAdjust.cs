@@ -17,7 +17,7 @@ namespace KeySkin
     // Same-version in-place LN tail shortening ("投机取巧模式") for engines with glitch-free support:
     // osu!mania (.osk) -> .osk | Malody V (.msp) -> .msp.
     // Preserves every original asset/layout/audio and never stacks on top of existing cuts.
-    internal static class LnCutAdjust
+    internal static partial class LnCutAdjust
     {
         static readonly Encoding Utf8 = new UTF8Encoding(false);
         const string StandaloneMarkerBegin = "-- [KeyBridge-LnCut-Standalone-Begin]";
@@ -56,14 +56,14 @@ namespace KeySkin
         }
 
         public static Conversion.Result Adjust(string input, string output, Action<string> log,
-            double? targetCutPx, double aspect = 16d / 9, string stockPath = null, OsuSimOptions osuSim = null, int? hands=null)
+            double? targetCutPx, double aspect = 16d / 9, string stockPath = null, OsuSimOptions osuSim = null, int? hands=null, TopCover cover=null)
         {
             double cut = Clamp(targetCutPx ?? 60, 0, 300);
             var format = Conversion.DetectFormat(input);
             switch (format)
             {
                 case SkinFormat.OsuMania: return AdjustOsu(input, output, log, cut);
-                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, !targetCutPx.HasValue && (hands.HasValue || osuSim?.HasAnyOutput == true) ? (double?)null : cut, osuSim, aspect, hands);
+                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, !targetCutPx.HasValue && (hands.HasValue || cover!=null || osuSim?.HasAnyOutput == true) ? (double?)null : cut, osuSim, aspect, hands, cover);
                 default:
                     throw new InvalidDataException("Malody 4.x（4.3.7）引擎底层不支持无副作用的固定像素面尾缩短（裁剪拉伸会导致半空出现与变形，固定面尾黑遮罩会在高密短面条下遮挡面头与下方音符）；同版本投机取巧调整仅支持 osu!mania（.osk）与 Malody V（.msp）。如需在 Malody 中使用投机取巧，请选择「转为 Malody V」。");
             }
@@ -530,7 +530,7 @@ namespace KeySkin
         // =========================================================================
         // 2. Malody V -> Malody V (.msp)
         // =========================================================================
-        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double? requestedCut, OsuSimOptions osuSim, double aspect, int? hands)
+        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double? requestedCut, OsuSimOptions osuSim, double aspect, int? hands, TopCover cover)
         {
             string sourcePath = ResolveSourcePath(input);
             string outDir = Path.GetFullPath(output);
@@ -551,7 +551,7 @@ namespace KeySkin
                     try
                     {
                         AdjustVEntry(archive, entry, groups[Archive.Dir(entry)], label, fallbackName,
-                            outDir, log, requestedCut, osuSim, aspect, result, hands);
+                            outDir, log, requestedCut, osuSim, aspect, result, hands, cover);
                     }
                     catch (Exception ex) when (entries.Length>1 && !(ex is OutOfMemoryException))
                     {
@@ -565,7 +565,7 @@ namespace KeySkin
 
         static void AdjustVEntry(Archive archive, string asmPath, List<string> files, string entryLabel,
             string fallbackName, string outDir, Action<string> log, double? requestedCut,
-            OsuSimOptions osuSim, double aspect, Conversion.Result result, int? hands)
+            OsuSimOptions osuSim, double aspect, Conversion.Result result, int? hands, TopCover cover)
         {
             bool osuSimOn = osuSim != null && osuSim.HasAnyOutput;
             string rootDir = Archive.Dir(asmPath);
@@ -616,6 +616,7 @@ namespace KeySkin
             string newTitle = !requestedCut.HasValue && !osuSimOn ? oldTitle :
                 ApplyLnSuffix(hands.HasValue ? SmallHands.Title(oldTitle,100) : oldTitle,targetCut,simFull,barOnly);
             newTitle=SmallHands.Title(newTitle,hands);
+            if(cover!=null) newTitle=cover.Tag(newTitle);
             bool isLegacyBridgeWithoutLnCut = existingLua.Contains("local legacyBodies =") && !cutMatch.Success;
             if (isLegacyBridgeWithoutLnCut && (requestedCut.HasValue || osuSimOn))
                 throw new InvalidDataException("检测到旧版（v1.5.x 及以前）转换生成的 Malody V 皮肤，不含 lnCutPx 参数；请使用原 4.x / osu! 皮肤重新转换。");
@@ -626,8 +627,8 @@ namespace KeySkin
                 ShortHolds.FromPackage(archive,rootDir,skin,keys,baseLua);
             if (cutMatch.Success)
             {
-                string updated = BridgeRendererUpgrade.UpgradeShortHolds(baseLua,limits);
-                if (updated != baseLua) log("     · 已更新薄面头的短条保护，保留原素材和判定。");
+                string updated = BridgeRendererUpgrade.UpgradeNoteTiming(baseLua,keys,limits);
+                if (updated != baseLua) log("     · 已更新长条滚动与提前命中显示逻辑，保留原素材和判定。");
                 baseLua = updated;
             }
             if (osuSimOn)
@@ -640,7 +641,7 @@ namespace KeySkin
             string finalLua;
             bool enableScript = targetCut > 0.5 || osuSimOn || !string.IsNullOrEmpty(existingScriptRel);
 
-            if(hands.HasValue && !requestedCut.HasValue && !osuSimOn) finalLua=existingLua;
+            if((hands.HasValue || cover!=null) && !requestedCut.HasValue && !osuSimOn) finalLua=baseLua;
             else if (cutMatch.Success)
             {
                 finalLua = Regex.Replace(baseLua,
@@ -712,6 +713,7 @@ namespace KeySkin
             byte[] patchedAsm = PatchInfoAsm(asmBytes, newTitle, enableScript ? finalScriptRel : null, newFeature, extraMods, creator, hasSim && !osuSimOn ? (double?)targetCut : null);
 
             // Self-verify patched protobuf
+            if(cover!=null) patchedAsm=WithCover(patchedAsm,cover);
             var verifyMsg = new VMsg(patchedAsm);
             // Include the newly inserted six-grade sprites and mobile error bar
             // in the design-width table, even for an originally scriptless MSP.
@@ -721,6 +723,7 @@ namespace KeySkin
 
             var overrides = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             overrides["info.asm"] = patchedAsm;
+            if(cover!=null && cover.Opacity>0) overrides[TopCover.File]=cover.Texture();
             if (enableScript) overrides[Archive.Resolve("",finalScriptRel)] = Utf8.GetBytes(finalLua);
             if (extraAssets != null)
                 foreach (var kv in extraAssets) overrides[kv.Key] = kv.Value;
@@ -752,6 +755,7 @@ namespace KeySkin
                     {
                         string rel = rawName.Substring(rootPrefix.Length);
                         if (rel.Length == 0 || !written.Add(rel)) continue;
+                        if(cover?.Opacity==0 && rel==TopCover.File) continue;
                         if(priorHands && !enableScript && rel.Equals(existingScriptRel,StringComparison.OrdinalIgnoreCase)) continue;
                         if (retained!=null && !overrides.ContainsKey(rel) &&
                             Regex.IsMatch(rel,@"^kb_osu_j[1-6]-[0-9]+\.png$",RegexOptions.IgnoreCase) &&

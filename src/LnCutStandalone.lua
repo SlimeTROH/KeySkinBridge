@@ -142,6 +142,11 @@ local function installKeyBridgeLnCut()
             e.endMs=(nd and nd['end']) and nd['end'].Offset or e.startMs
         end
         local gea,gef,hs=carrier.gea,carrier.gef,carrier.sya
+        -- Dynamic scrolling uses per-object distances. For native V skins
+        -- use the actual rendered strip length, including early held heads.
+        local data=carrier.sye
+        local dyn=data and data.DynamicScrollVisual
+        if dyn and dyn.IsValid then return end
         if gea and gef and type(hs)=='number' and hs>0 then
             local sy,ey=gea.displayY,gef.displayY
             if type(sy)=='number' and type(ey)=='number' and ey>=sy then
@@ -623,13 +628,15 @@ local function installKeyBridgeLnCut()
         if not row or row.n==0 then return end
         if typ==1 then
             local nowMs=Game:Time()
+            local candidate
             for idx=1,row.n do
                 local e=row[idx]
-                if not e.vanished and nowMs>=e.startMs-200 and nowMs<=e.endMs+400 then
-                    e.wasHeld=true
-                    e.everHeld=true
+                if not e.vanished and nowMs>=e.startMs-200 and nowMs<=e.endMs
+                    and (not candidate or e.startMs<candidate.startMs) then
+                    candidate=e
                 end
             end
+            if candidate then candidate.wasHeld,candidate.everHeld=true,true end
         elseif typ==3 then
             pendingRelease[col]=Game:Time()
             hasPendingRelease=true
@@ -649,11 +656,8 @@ local function installKeyBridgeLnCut()
                 if not e.vanished and (e.wasHeld or (e.everHeld and fn)) then
                     local dismiss=fn and fn(col,e.startMs,e.endMs,relMs,false)
                     if dismiss==nil then dismiss=(e.endMs-relMs)<=240*speedFactor end
-                    if dismiss then
-                        e.vanished=true
-                    else
-                        e.wasHeld=false
-                    end
+                    if dismiss and relMs>=e.startMs then e.vanished=true end
+                    e.wasHeld=false
                 end
             end
         end

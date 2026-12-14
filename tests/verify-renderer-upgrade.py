@@ -113,3 +113,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert custom in code and code.count(call)==1 and code.count(b"collectgarbage('step',32)")==1
         if xlua: helpers['run_lua'](xlua,code.decode('utf-8-sig'))
     print('Per-key cleanup budgets, repeated upgrade and authored GC policy OK')
+
+    # Upgrade the last released sloped renderer even with no thin cap guard.
+    # User-edited Lua outside the renderer, including mixed newlines, is opaque.
+    for thin in (False, True):
+        saved = "{[1]={35,35,-.5,.5,-.2,.2,-.2,.2}}" if thin else "{}"
+        lane = old("bf9855f","LanePaths").replace("GEOMETRY_PATHS",paths).replace(
+            "SOURCE_PLANE","37").replace("SOURCE_WIDTH","1280").replace(
+            "LN_CUT_PX","60").replace("local shortHolds={}","local shortHolds="+saved)
+        behavior = old("bf9855f","NoteBehavior").replace("NOTE_BEHAVIOR",flags).replace("KEYCOUNT","4")
+        src = d/f"before-{thin}.msp"
+        original = b"-- custom\n-- mixed\r\n" + (lane+"\n"+behavior+"\n").encode()
+        with zipfile.ZipFile(src,"w") as z:
+            for n,b in assets.items(): z.writestr(n,original if n=="key-skin.lua" else b)
+        changed=convert(src,d/f"after-{thin}","--to","lncut","--ln-cut","60")
+        out=read(changed)["key-skin.lua"]
+        assert out.startswith(b"-- custom\n-- mixed\r\n")
+        assert b"DynamicScrollVisual" in out and b"deferEarlyEnd" in out
+        assert paths.encode() in out and ("local shortHolds="+saved).encode() in out
+        again=convert(changed,d/f"again-{thin}","--to","lncut","--ln-cut","60")
+        assert read(again)["key-skin.lua"]==out
+    print("2.1.10 sloped scroll, early hold, ink and idempotent upgrade OK")

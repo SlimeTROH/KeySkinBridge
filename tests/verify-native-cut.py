@@ -80,6 +80,7 @@ if current then
     assert(calls < 150)
     OnInput();now=600;typ=3;OnInput();Update()
     pre();assert(not a.Head.sr.enabled and b.Head.sr.enabled,'lane-local release');post()
+    assert(views[6].Head.sr.enabled,"release leaked to another hold")
     a.view.szu=carrier(2,10,300)
     pool._version=2
     pre();assert(a.Head.sr.enabled and a.Body.sr.enabled,'reused hold must clear vanished');post()
@@ -100,6 +101,13 @@ if current then
     a.view.szu=carrier(1,300,400);pool._version=6
     pre();assert(not a.Body.sr.enabled);post()
     OnRetry();pre();post();assert(a.Body.sr.enabled)
+    a.view.szu=carrier(0,20,45)
+    a.view.szu.ikf=900; a.view.szu.ikk=933;pool._version=7
+    a.view.szu.sye={DynamicScrollVisual={IsValid=true}}
+    a.Body.sr.size=vec(50,250)
+    pre();assert(a.Body.sr.enabled,"dynamic cut ignored rendered body");post()
+    now=830;typ=1;OnInput();now=860;typ=3;OnInput();Update()
+    pre();assert(a.Head.sr.enabled,"early press/release hid a future head");post()
 end
 OnFinish()
 assert(not hooks.onPreCull and not hooks.onPostRender and not callback.fn)

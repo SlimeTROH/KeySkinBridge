@@ -26,7 +26,7 @@ namespace KeySkin
             return original;
         }
 
-        internal static Conversion.Result Legacy(string input,string output,Action<string> log,double aspect,int pct,string stock,string stem=null)
+        internal static Conversion.Result Legacy(string input,string output,Action<string> log,double aspect,int pct,string stock,string stem=null,TopCover cover=null,bool keepScale=false)
         {
             var result=new Conversion.Result();
             output=Path.GetFullPath(output);
@@ -54,7 +54,20 @@ namespace KeySkin
                             string prefix=orig.Substring(0,orig.Length-4)+"-view-";
                             foreach(var f in archive.Names.Where(n=>n.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) && n.EndsWith(".mui",StringComparison.OrdinalIgnoreCase))) skip.Add(f);
                         }
-                        if(pct==100)
+                        if(keepScale && orig!=pair.Value)
+                        {
+                            var saved=Regex.Match(archive.Text(pair.Value),@"^# KeyBridge-SmallHands (\d+)%");
+                            if(saved.Success && int.TryParse(saved.Groups[1].Value,out int old) && old>=40 && old<100) pct=old;
+                        }
+                        if(orig!=pair.Value && cover==null)
+                        {
+                            var prior=Regex.Match(archive.Text(pair.Value),@"(?m)^# KeyBridge-Sudden ([0-9,]+)");
+                            if(prior.Success) cover=TopCover.Parse(prior.Groups[1].Value);
+                        }
+                        if(cover!=null && cover.Opacity>0)
+                            entries[Archive.Resolve(dir,TopCover.File)]=cover.Texture();
+                        if(cover?.Opacity==0) skip.Add(Archive.Resolve(dir,TopCover.File));
+                        if(pct==100 && !(cover!=null && cover.Opacity>0))
                         {
                             entries[entry]=Utf8.GetBytes(archive.Text(orig));
                             continue;
@@ -63,6 +76,16 @@ namespace KeySkin
                         entries[Archive.Resolve(dir,id+".mui")]=Utf8.GetBytes(archive.Text(orig));
                         var doc=new Mui(archive,orig,k,aspect);
                         var head=new StringBuilder().AppendLine(Header+pct+"%").AppendLine("@include "+id+".mui");
+                        if(cover!=null && cover.Opacity>0)
+                            head.AppendLine("# KeyBridge-Sudden "+string.Join(",",cover.Height,cover.Width,cover.Fade,cover.Opacity,cover.X,cover.Y));
+                        if(pct==100)
+                        {
+                            head.AppendLine("@unit 720").AppendLine(CoverNode(Num(cover.Left)+"%,"+Num(100-cover.Top)+"%",
+                                cover.Width+"%,"+cover.Height+"%"));
+                            entries[entry]=Utf8.GetBytes(head.ToString());
+                            log("  "+k+"K   ·   上隐 "+cover.Height+"%");
+                            continue;
+                        }
                         if(!doc.Parts.ContainsKey("progress"))
                             entries[Archive.Resolve(dir,id+"-progress.png")]=OsuSkin.MakeSolidPng(8,4,new OsuColor(255,255,255,210));
                         using(var images=new Images(archive,doc))
@@ -83,7 +106,7 @@ namespace KeySkin
                                 double end=wide?aspect:stops[i];
                                 string path=id+"-view-"+i+".mui";
                                 head.AppendLine("@includex "+(wide?"":"<"+Num(end)+" ")+path);
-                                entries[Archive.Resolve(dir,path)]=Utf8.GetBytes(new LegacyView(doc,k,pct/100d,prev,end,wide).Build(id));
+                                entries[Archive.Resolve(dir,path)]=Utf8.GetBytes(new LegacyView(doc,k,pct/100d,prev,end,wide).Build(id,cover));
                                 prev=end;
                             }
                         }
@@ -94,7 +117,7 @@ namespace KeySkin
                     {
                         var info=archive.Info(path);
                         if(info.TryGetValue("title",out object title) && title is string)
-                            info["title"]=Title((string)title,pct);
+                            info["title"]=cover?.Tag(Title((string)title,pct))??Title((string)title,pct);
                         entries[path]=Utf8.GetBytes(new JavaScriptSerializer().Serialize(info));
                     }
                     using(var stream=new FileStream(tmp,FileMode.CreateNew))
@@ -108,7 +131,7 @@ namespace KeySkin
                         foreach(var item in entries) Conversion.Write(zip,item.Key,item.Value);
                     }
                     if(stem==null) stem=Directory.Exists(input)?Program.InputName(input):Path.GetFileNameWithoutExtension(input);
-                    string file=Conversion.Commit(tmp,output,Title(stem,pct),".msz");
+                    string file=Conversion.Commit(tmp,output,cover?.Tag(Title(stem,pct))??Title(stem,pct),".msz");
                     result.Files.Add(file);
                     log("  已生成 4.x    "+Path.GetFileName(file));
                 }
@@ -117,6 +140,8 @@ namespace KeySkin
             finally { if(File.Exists(tmp)) File.Delete(tmp); }
         }
 
+        static string CoverNode(string pos,string size)=>
+            "_kb_sudden_mask\r\n    tex="+TopCover.File+"\r\n    anchor=0\r\n    zindex=99\r\n    pos="+pos+"\r\n    size="+size;
         sealed class LegacyView
         {
             readonly Mui doc;
@@ -218,7 +243,7 @@ namespace KeySkin
                 code.AppendLine("_kb_mask"+n).AppendLine("    type=2\r\n    anchor=6\r\n    zindex=9999\r\n    color=#000000\r\n    fix=1");
                 Row("pos",x+","+y);Row("size",w+","+h);
             }
-            internal string Build(string id)
+            internal string Build(string id,TopCover cover)
             {
                 foreach(var p in doc.Parts.Values.OrderBy(t=>t.Created))
                     if(p.Name!="touch" && (p.Props.ContainsKey("pos") || p.Props.ContainsKey("size") ||
@@ -236,6 +261,9 @@ namespace KeySkin
                 }
                 doc.Parts.TryGetValue("touch",out var touch);
                 Touch(touch);
+                if(cover!=null && cover.Opacity>0)
+                    code.AppendLine(CoverNode(Pos(width*(cover.Left/100-.5))+","+Pos(360-7.2*cover.Top),
+                        Len(width*cover.Width/100)+","+Len(7.2*cover.Height)));
                 Mask(1,"0","0",Pos(-width/2),"100%"); Mask(2,Pos(width/2),"0",Pos(-width/2),"100%");
                 Mask(3,"0","0","100%",Pos(-360)); Mask(4,"0",Pos(360),"100%",Pos(-360));
                 return code.ToString();

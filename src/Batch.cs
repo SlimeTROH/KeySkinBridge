@@ -47,9 +47,9 @@ namespace KeySkin
         public string Blocked(bool cut, bool sim, bool hands=false)
         {
             if (Error != null) return Error;
-            if (Same && Four && !hands) return "已是 4.x 皮肤，开启小手手模式即可调整";
+            if (Same && Four && !hands) return "已是 4.x 皮肤，开启上隐或小手手模式即可调整";
             if (Same && !cut && !(V && sim) && !((V || Four) && hands))
-                return V ? "已是 V 皮肤，开启小手手模式、面尾缩短、计分或判定条即可调整" : "已是 osu! 皮肤，开启面尾缩短即可调整";
+                return V ? "已是 V 皮肤，开启上隐、小手手模式、面尾缩短、计分或判定条即可调整" : "已是 osu! 皮肤，开启面尾缩短即可调整";
             return null;
         }
 
@@ -64,6 +64,7 @@ namespace KeySkin
         public string Stock, Output;
         public double Aspect;
         public int? Thickness, Hands;
+        public TopCover Cover;
         public bool Native;
         public double? Cut;
         public OsuSimOptions Sim;
@@ -75,14 +76,14 @@ namespace KeySkin
         public Conversion.Result ConvertOne(Job job, Action<string> log)
         {
             var route = new Route(job.Format, Target);
-            string error = route.Blocked(Cut.HasValue, Sim.HasAnyOutput, Hands.HasValue);
+            string error = route.Blocked(Cut.HasValue, Sim.HasAnyOutput, Hands.HasValue || Cover!=null);
             if (error != null) throw new InvalidOperationException(error);
             bool native = route.HasNative && Native;
             var effTarget = route.Same && !route.Four ? ConvertTarget.LnCutOnly : Target;
             return Conversion.Convert(job.Path, Output, effTarget, log,
                 Conversion.Factor(job.Format, effTarget, native, route.HasThickness ? Thickness : null), Aspect,
                 route.HasStock ? Stock : null, native, route.HasJudge ? Judge : JudgeMode.AutoDerive,
-                route.HasCut ? Cut : null, route.HasSim && Sim.HasAnyOutput ? Sim.Clone() : null, route.Osu ? null : Hands);
+                route.HasCut ? Cut : null, route.HasSim && Sim.HasAnyOutput ? Sim.Clone() : null, route.Osu ? null : Hands, route.Osu ? null : Cover);
         }
     }
 

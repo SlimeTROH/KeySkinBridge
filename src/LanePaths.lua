@@ -184,41 +184,70 @@ do
         end
         return f:GetValue(obj)
     end
+    -- V's dynamic scroll path calls GetDelta(objectTime, visualTime, hs,
+    -- postScale) instead of subtracting the current display Y. In this path
+    -- cpx.headY is already relative. Never feed it back into CalculateDeltaY.
+    local visualTime
+    local function scrollInfo(carrier)
+        local info=carrier.sye
+        local dyn=info and info.DynamicScrollVisual
+        if dyn and dyn.IsValid and dyn.GetDelta then
+            local clock=CS.Malody.Play.bmp
+            if clock and type(clock.DisplayTime)=='number' then return dyn,clock end
+        end
+    end
+    local function bindScroll(item,carrier,start,finish)
+        item.scroll,item.clock=nil,nil
+        if start and type(start.offset)=='number' and (not finish or type(finish.offset)=='number') then
+            local ok,dyn,clock=pcall(scrollInfo,carrier)
+            if ok and dyn then
+                item.scroll,item.clock=dyn,clock
+                item.firstMs,item.lastMs=start.offset,finish and finish.offset or start.offset
+            end
+        end
+    end
+    local function progress(item,base,scale)
+        if item.scroll then
+            if not visualTime then visualTime=item.clock.DisplayTime end
+            local post=scale*632.5
+            local head=item.scroll:GetDelta(item.firstMs,visualTime,item.hs,post)*scale
+            if not item.hold then return head,head end
+            return head,item.scroll:GetDelta(item.lastMs,visualTime,item.hs,post)*scale
+        end
+        return (base+scale*item.start)*item.hs,(base+scale*item.finish)*item.hs
+    end
     local function times(item,nativeHead,nativeTail,travel,base,scale)
         if travel and nativeHead then return nativeHead/travel,(nativeTail or nativeHead)/travel end
-        if base and item.start and item.hs then
-            local hs=item.hs
-            local head=(base+scale*item.start)*hs
-            if not item.hold then return head,head end
-            local tail=(base+scale*(item.finish or item.start))*hs
-            -- Only inspect PlayNoteHoldRuntime (cpx) when head approaches/crosses the hit line,
-            -- where V freezes/shortens headY. Higher notes always have headY == item.start.
-            if head<=.20 and tail>=-.50 and item.view then
-                local cpx=field(item.view,'cpx')
-                if cpx then
-                    local hy=cpx.headY
-                    if hy and hy~=item.start then
-                        head=(base+scale*hy)*hs
-                    end
+        local head,tail=item.rawHead,item.rawTail
+        if not head then
+            local view=item.view
+            local carrier=view and field(view,'szu')
+            if not carrier then return nil end
+            local start=carrier.gea or field(carrier,'gea')
+            item.hold=field(view,'ces')
+            local finish=item.hold and (carrier.gef or field(carrier,'gef')) or nil
+            item.hs=carrier.sya or field(carrier,'sya')
+            bindScroll(item,carrier,start,finish)
+            if item.scroll and scale then
+                head,tail=progress(item,base,scale)
+            else
+                head=layer:CalculateDeltaY(start.displayY,item.hs,false)/632.5
+                tail=finish and layer:CalculateDeltaY(finish.displayY,item.hs,false)/632.5 or head
+            end
+        end
+        if item.hold and head<=.20 and tail>=-.50 and item.view then
+            local state=field(item.view,'cpx')
+            -- Until V has actually shortened a hold, a head follows exactly
+            -- the same path as a tap at the same time, even on early presses.
+            if state and (state.headRatio or 0)>0 then
+                if state.headDeltaY and scale then
+                    head=state.headDeltaY*scale*(item.scroll and 1 or item.hs)
+                else
+                    head=head+(tail-head)*state.headRatio
                 end
             end
-            return head,tail
         end
-        local view=item.view
-        local carrier=view and field(view,'szu')
-        if not carrier then return nil end
-        local speed=carrier.sya or field(carrier,'sya')
-        local start=(carrier.gea or field(carrier,'gea')).displayY
-        local finish=start
-        if item.hold==true or (item.hold==nil and field(view,'ces')) then
-            -- PlayNoteKey.UpdateObject reads the shortened/frozen head from
-            -- the hold runtime, then calculates delta Y before camera scaling.
-            start=field(view,'cpx').headY
-            finish=(carrier.gef or field(carrier,'gef')).displayY
-        end
-        local head=layer:CalculateDeltaY(start,speed,false)/632.5
-        if finish==start then return head,head end
-        return head,layer:CalculateDeltaY(finish,speed,false)/632.5
+        return head,tail
     end
     local function samplePlane(distance,result)
         local function at(x,y)
@@ -532,6 +561,7 @@ do
     local function retire(item)
         if item.scale and not item.note:Equals(nil) then unpark(item) end
         item.data,item.geometry,item.start,item.finish,item.hs=nil,nil,nil,nil,nil
+        item.scroll,item.clock,item.rawHead,item.rawTail=nil,nil,nil,nil
         forgetHold(item)
     end
     local function resetPool()
@@ -556,6 +586,7 @@ do
             if item.data or item.scale or item.holdTimingReady and item.holdLane~=lane then retire(item) end
             item.data,item.start,item.finish,item.hs=entry and entry.note,nil,nil,nil
             item.bodyActive,item.ownerPivot,item.bodyAngle=nil,nil,nil
+            item.scroll,item.clock=nil,nil
             -- CalculateDeltaYUnscaled uses (displayY-currentY)*hs. Sample
             -- the layer's affine map just twice per frame. Never box an
             -- offset vector for the bulk of V's multi-second lookahead.
@@ -567,15 +598,23 @@ do
                 if entry.hold then
                     local gef=carrier.gef or field(carrier,'gef')
                     item.finish=gef and gef.displayY or item.start
+                    bindScroll(item,carrier,gea,gef)
                     if lnCutPx>0.5 then initLaneHoldTiming(item,lane,carrier) end
                 else
                     item.finish=item.start
+                    bindScroll(item,carrier,gea,nil)
                 end
             end
         end
         local near,far,pos
-        local future=base and item.start and item.hs>0 and (base+scale*item.start)*item.hs>1.002
-        local past=base and item.finish and item.hs>0 and (base+scale*item.finish)*item.hs<-0.85
+        item.rawHead,item.rawTail=nil,nil
+        -- Park distant dynamic notes by their actual scroll distance even
+        -- on flat tracks, before reading any boxed Unity transform vectors.
+        if base and item.start and item.hs then
+            item.rawHead,item.rawTail=progress(item,base,scale)
+        end
+        local future=item.rawHead and item.rawHead>1.002 and item.rawTail>1.002
+        local past=item.rawTail and item.rawTail<-.85 and item.rawHead<-.85
         if future or past or (item.data and item.vanished) then
             if not item.scale then item.scale=note.localScale;note.localScale=zero end
             return
@@ -679,6 +718,7 @@ do
         local travel=widget:GetNoteDistanceFromDeltaY(632.5,true)
         if travel<=0 or not refreshCamera() then return end
         poolRevision=revision
+        visualTime=nil
         local base,scale
         if layer and layer.CalculateDeltaY then
             -- V computes d(t)=A*t/(1-B*t), then clamps it. Use the
@@ -694,7 +734,7 @@ do
                 -- A parked note cannot change identity without a snapshot
                 -- revision. Test its progress in Lua before touching Unity.
                 if not (item and item.scale and item.data and
-                    (item.vanished or base and item.start and item.hs>0 and
+                    (item.vanished or not item.scroll and base and item.start and item.hs>0 and
                     ((base+scale*item.start)*item.hs>1.002 or
                      (base+scale*item.finish)*item.hs<-.85))) then
                     local entry=active[i]
@@ -764,12 +804,15 @@ do
         if not col or not holdRel.lanes[col] then return end
         if typ==1 then
             local nowMs=Game:Time()
+            -- One key-down cannot own every upcoming LN on this lane.
+            local candidate
             for item in pairs(holdRel.lanes[col]) do
-                if not item.vanished and nowMs>=item.holdStartMs-200 and nowMs<=item.holdEndMs+400 then
-                    item.wasHeld=true
-                    item.everHeld=true
+                if not item.vanished and nowMs>=item.holdStartMs-200 and nowMs<=item.holdEndMs
+                    and (not candidate or item.holdStartMs<candidate.holdStartMs) then
+                    candidate=item
                 end
             end
+            if candidate then candidate.wasHeld,candidate.everHeld=true,true end
         elseif typ==3 and holdRel then
             holdRel.pending[col]=Game:Time()
             holdRel.dirty=true
@@ -787,7 +830,10 @@ do
                         if (not item.vanished) and (item.wasHeld or (item.everHeld and fn)) then
                             local dismiss=fn and fn(col,item.holdStartMs,item.holdEndMs,relMs,false)
                             if dismiss==nil then dismiss=(item.holdEndMs-relMs)<=240*holdSpeed end
-                            if dismiss then item.vanished=true else item.wasHeld=false end
+                            -- Never remove an approaching head on an early key-up.
+                            -- The native view still owns its end event.
+                            if dismiss and relMs>=item.holdStartMs then item.vanished=true end
+                            item.wasHeld=false
                         end
                     end
                 end

@@ -50,25 +50,73 @@ namespace KeySkin
             return last<0 || last-start>131072 ? null : script.Substring(start,last+4-start);
         }
 
-        // Only splice an unmodified Bridge template. The 2.1.3–7 lane
+        // Only splice an unmodified Bridge template. The 2.1.3–12 lane
         // renderer has the same cap/quad ABI on both flat and tilted tracks.
         static readonly string[] ShortLaneTemplates = {
+            "3362ec998de2cc99275aa485e33988c3603481f4120626ed1568569e48b8c376",
             "2af4b9b9080ae650908c2521603e72b306518d17433de499cae16747a3abdc55",
             "c44607fbeec20450803827f96d5e5347a8b3a77a2ae0dd4d56e5af3be91729c1",
             "bf9ada91a6a1d79bf83e96789538610ad8baa15142ea7318678a2666d98301fa"
         };
         static readonly string[] ShortNativeTemplates = {
+            "711b1122fb4bc6397b20d045c548d1f56971eb8a6e18c1c4447fc3c0764ed861",
             "5a70a9e12a0eaf0807e58cbc00681c45e0f2af1d755941467fbbd9d39c4d3077",
             "a3ade7ddafd4c08579c703ecdb3917f01674110ec57aef4f27e0d24ef047d28c"
         };
 
-        internal static string UpgradeShortHolds(string original, ShortHolds limits)
+        static readonly string[] PriorPoolTemplates = {
+            "8e637357e1bcb1eb344130ad68d5901428daed892d48665cf5ef8d35bd8cffb6"
+        };
+
+        internal static string UpgradeNoteTiming(string original, int keys, ShortHolds limits)
         {
-            if (!limits.Any) return original;
+            string upgraded=UpgradeShortHolds(original,limits);
+            string s=upgraded.Replace("\r\n","\n");
+            string template=Template("NoteBehavior");
+            string block=Block(s,template,out int start);
+            if(block!=null)
+            {
+                var flags=Regex.Match(block,@"(?m)^    local lanes=\{[a-zA-Z0-9.,+\-{}\[\]= ]*\}$");
+                string count="    local keys="+keys.ToString(CultureInfo.InvariantCulture)+"\n";
+                const string slots="    local lanes={NOTE_BEHAVIOR}";
+                if(flags.Success && Known(block.Replace(flags.Value,slots).Replace(count,"    local keys=KEYCOUNT\n"),PriorPoolTemplates))
+                {
+                    string updated=template.Replace(slots,flags.Value).Replace("    local keys=KEYCOUNT\n",count);
+                    return ReplaceBlock(upgraded,start,block,updated);
+                }
+            }
+            return upgraded;
+        }
+
+        // Resolve positions in the original script so source Lua with mixed
+        // CRLF / LF keeps all its bytes outside the recognized template.
+        static string ReplaceBlock(string original,int start,string block,string replacement)
+        {
+            int offset=0;
+            for(int i=0;i<start;i++,offset++)
+                if(original[offset]=='\r' && original[offset+1]=='\n') offset++;
+            int end=offset;
+            for(int i=0;i<block.Length;i++,end++)
+                if(original[end]=='\r' && original[end+1]=='\n') end++;
+            if(end-offset>block.Length) replacement=replacement.Replace("\n","\r\n");
+            return original.Substring(0,offset)+replacement+original.Substring(end);
+        }
+
+        static string UpgradeShortHolds(string original, ShortHolds limits)
+        {
             // Normalize the per-lane numbers introduced in 2.1.7, then
             // fingerprint the entire code block before replacing anything.
-            string Normalize(string lua) => Regex.Replace(lua,
-                @"(?m)^    local shortHolds=\{[0-9.,{}\[\]=\-]{0,4096}\}$", "    local shortHolds={}");
+            const string guard=@"(?m)^    local shortHolds=\{[0-9Ee+.,{}\[\]=\-]{0,4096}\}$";
+            string Normalize(string lua) => Regex.Replace(lua,guard,"    local shortHolds={}");
+            string WithLimits(string templateText,string oldBlock)
+            {
+                var saved=Regex.Match(oldBlock,guard);
+                // Preserve the full 2.1.8+ ink extents, not just the two
+                // minimum heights used by older versions of the guard.
+                if(saved.Success && (oldBlock.Contains("local function minimumSpan(path,t)") || oldBlock.Contains("installKeyBridgeLnCut")))
+                    return templateText.Replace("    local shortHolds={}",saved.Value);
+                return limits.Apply(templateText);
+            }
             string s=original.Replace("\r\n","\n");
             string template=Template("LanePaths");
             string block=Block(s,template,out int start);
@@ -79,7 +127,7 @@ namespace KeySkin
                 if (!layout.Success) return original;
                 const string fields="    local paths={GEOMETRY_PATHS}\n    local plane=SOURCE_PLANE\n    local sourceWidth,sourceHeight=SOURCE_WIDTH,720\n    local lnCutPx=LN_CUT_PX";
                 if (!Known(Normalize(block.Replace(layout.Value,fields)),ShortLaneTemplates)) return original;
-                result=s.Substring(0,start)+limits.Apply(template.Replace(fields,layout.Value))+s.Substring(start+block.Length);
+                result=WithLimits(template.Replace(fields,layout.Value),block);
             }
             else
             {
@@ -93,9 +141,9 @@ namespace KeySkin
                 block=s.Substring(start,last+end.Length-start);
                 var cut=Regex.Match(block,@"(?m)^    local lnCutPx=([0-9.]+)$");
                 if(!cut.Success || !Known(Normalize(block.Replace(cut.Value,"    local lnCutPx=LN_CUT_PX")),ShortNativeTemplates)) return original;
-                result=s.Substring(0,start)+limits.Apply(template.Replace("LN_CUT_PX",cut.Groups[1].Value))+s.Substring(start+block.Length);
+                result=WithLimits(template.Replace("LN_CUT_PX",cut.Groups[1].Value),block);
             }
-            return original.Contains("\r\n") ? result.Replace("\n","\r\n") : result;
+            return ReplaceBlock(original,start,block,result);
         }
 
         internal static string Upgrade(string original, int keys, ShortHolds limits)

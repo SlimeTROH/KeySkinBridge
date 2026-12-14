@@ -34,6 +34,12 @@ internal static class DesktopCheck
         view.Arrange(new Rect(0, 0, width, height));
         view.UpdateLayout();
         await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+        Snapshot(name, width, height, scale);
+    }
+
+    static RenderTargetBitmap Snapshot(string name, int width, int height, double scale)
+    {
+        var view = studio.Root;
         view.UpdateLayout();
         var frame = new RenderTargetBitmap((int)(width * scale), (int)(height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
         frame.Render(view);
@@ -41,6 +47,20 @@ internal static class DesktopCheck
         encoder.Frames.Add(BitmapFrame.Create(frame));
         using (var stream = File.Create(Path.Combine(root, name + ".png"))) encoder.Save(stream);
         Console.WriteLine("Rendered " + name);
+        return frame;
+    }
+
+    // Sample the empty queue area, where the system ListBox template paints
+    // its disabled brush. Item backgrounds alone would miss this regression.
+    static void CheckQueueBackground(RenderTargetBitmap frame)
+    {
+        var queue = View<ListBox>("Jobs");
+        var point = queue.TranslatePoint(new Point(queue.ActualWidth / 2, queue.ActualHeight - 12), studio.Root);
+        var pixel = new byte[4];
+        frame.CopyPixels(new Int32Rect((int)(point.X * frame.DpiX / 96), (int)(point.Y * frame.DpiY / 96), 1, 1), pixel, 4, 0);
+        var actual = Color.FromArgb(pixel[3], pixel[2], pixel[1], pixel[0]);
+        var panel = ((SolidColorBrush)View<Border>("QueueCard").Background).Color;
+        Check(actual == panel, "queue background " + actual + " instead of " + panel);
     }
 
     // Drive the same dispatcher and exporter used by the desktop application. Each
@@ -252,7 +272,16 @@ internal static class DesktopCheck
             Toggle(View<CheckBox>("Judge6"), true);
             Check(studio.Validate(out var options, out string error) && options.Sim.ShowJudge6 &&
                   options.Sim.ShowHitBar && options.Sim.Enabled, error ?? "six-tier settings lost");
-            await studio.Run(false);
+            await Draw("queue-ready", 1200, 740, 1.5);
+            var conversion = studio.Run(false);
+            if (studio.IsConverting)
+            {
+                Check(!list.IsEnabled, "queue must be locked while converting");
+                CheckQueueBackground(Snapshot("queue-converting", 1200, 740, 1.5));
+            }
+            await conversion;
+            Check(list.IsEnabled, "queue stayed locked after conversion");
+            await Draw("queue-complete", 1200, 740, 1.5);
             var exported = (Job)list.Items[0];
             Check(exported.Written.Count > 0 && exported.Failure == null, View<TextBox>("Log").Text);
             Console.WriteLine("WPF six-tier exports: " + exported.Written.Count);
@@ -291,6 +320,14 @@ internal static class DesktopCheck
             await studio.Add(args.Concat(args.Take(1)));
             Check(list.Items.Count == args.Length, "duplicate path");
             await Draw("queue");
+            Click(View<Button>("TabConvert"));
+            Toggle(View<CheckBox>("Shade"),true);
+            View<Slider>("ShadeWidth").Value=64;
+            View<Slider>("ShadeY").Value=10;
+            Check(studio.Validate(out var shadow,out _) && shadow.Cover.Width==64 && shadow.Cover.Top==7,"cover layout");
+            Click(View<Button>("ResetShade"));
+            await Draw("sudden");
+            Toggle(View<CheckBox>("Shade"),false);
             Check(View<CheckBox>("AutoHud").IsChecked==true,"auto-layout default");
             Toggle(View<CheckBox>("Hands"),true);
             View<ComboBox>("HandsPreview").SelectedIndex=1;
@@ -370,6 +407,10 @@ internal static class DesktopCheck
         View<TextBox>("Output").Text = Path.Combine(dir, "out");
         Toggle(View<CheckBox>("Cut"), true);
         View<TextBox>("CutValue").Text = "110";
+        await Draw("queue-idle");
+        list.IsEnabled = false;
+        try { CheckQueueBackground(Snapshot("queue-disabled", 1200, 740, 1)); }
+        finally { list.IsEnabled = true; }
         var first = studio.Run(false);
         studio.Stop(false);
         await first;

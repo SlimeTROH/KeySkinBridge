@@ -100,6 +100,7 @@ namespace KeySkin
         public int Keys => Lanes.Length;
         public double DetectedCut;
         public OsuSimOptions Saved;
+        public PreviewElement SavedCover;
         public HudLayout Hud;
         public JudgeMode GradeMode;
         public double GradeX = 0.5, GradeY = 0.45, GradeWidth, GradeHeight;
@@ -1004,6 +1005,12 @@ namespace KeySkin
                 seqOrder++;
                 int use = m.I(1), kind = m.I(2);
                 string name = Label(m) ?? "";
+                if(name==TopCover.Name && m.M(7).S(1)==TopCover.File)
+                {
+                    var hit=m.M(6);var art=m.M(7);
+                    preview.SavedCover=new PreviewElement { X=hit.N(4)/100,Y=hit.N(5)/100,W=art.N(6)/100,H=art.N(7)/100,Image=Pic(art) };
+                    continue;
+                }
                 if (use == (int)Usage.Note || use == (int)Usage.Touch || use == (int)Usage.ScriptVar ||
                     use == (int)Usage.Cover || use == (int)Usage.Skip) continue;
                 if (m.All(4).Any(c => c.I(1) == 14 && !Compare(c, 2))) continue;

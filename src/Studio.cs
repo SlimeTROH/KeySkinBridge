@@ -210,6 +210,10 @@ namespace KeySkin
             Click("ResetAll", ResetSettings);
 
             // 面尾缩短（集成在画布底栏）
+            Toggle("Shade").Click += (s,e)=>Changed();
+            foreach(var name in shadeControls)
+                Get<Slider>("Shade"+name).ValueChanged+=(s,e)=>Changed();
+            Click("ResetShade",()=>{internalChange=true;ResetShade();internalChange=false;Changed();});
             Toggle("Hands").Click += (s,e)=>Changed();
             Toggle("AutoHud").Click += (s,e)=>{
                 simulation.AutoLayout=On("AutoHud");
@@ -755,6 +759,19 @@ namespace KeySkin
             Status("已读取当前皮肤的计分布局与参数。", "Mint");
         }
 
+        static readonly string[] shadeControls={"Height","Width","Fade","Opacity","X","Y"};
+        void ResetShade()
+        {
+            int[] defaults={30,60,25,100,50,0};
+            for(int i=0;i<shadeControls.Length;i++) Get<Slider>("Shade"+shadeControls[i]).Value=defaults[i];
+        }
+        TopCover CurrentShade()
+        {
+            if(Target==ConvertTarget.OsuMania || !On("Shade")) return null;
+            int V(string id)=>(int)Get<Slider>("Shade"+id).Value;
+            return new TopCover(V("Height"),V("Width"),V("Fade"),V("Opacity"),V("X"),V("Y"));
+        }
+
         void ResetSettings()
         {
             CancelJudgeImport();
@@ -771,6 +788,8 @@ namespace KeySkin
             activeWidget = 0;
             lastJudgeKey = null;
             Toggle("Cut").IsChecked = Toggle("Native").IsChecked = false;
+            Toggle("Shade").IsChecked=false;
+            ResetShade();
             Toggle("Hands").IsChecked=false;
             Get<Slider>("HandsSlider").Value=SmallHands.DefaultPercent;
             Box("HandsValue").Text=SmallHands.DefaultPercent.ToString();
@@ -1160,6 +1179,7 @@ namespace KeySkin
                 }
             }
             bool resized=On("Hands") && Target!=ConvertTarget.OsuMania;
+            stage.Shade=CurrentShade();
             stage.HandsScale=resized?Get<Slider>("HandsSlider").Value/100:1;
             stage.DeviceAspect=stage.HandsScale<1 && Program.TryAspect(Select("HandsPreview").SelectedItem as string ?? "",out double device)?device:0;
             RefreshJudgePreview(visibleSim);
@@ -1204,6 +1224,7 @@ namespace KeySkin
             options = new BatchSettings
             {
                 Target = Target,
+                Cover=CurrentShade(),
                 Sim = simulation.Clone(),
                 Judge = (JudgeMode)Math.Max(0, judge.SelectedIndex),
                 Output = FolderPath()
@@ -1270,7 +1291,7 @@ namespace KeySkin
             {
                 var previous = job.Route;
                 job.Route = Resolve(job.Format);
-                string reason = job.Route.Blocked(cut, hud, On("Hands"));
+                string reason = job.Route.Blocked(cut, hud, On("Hands") || On("Shade"));
                 if (reason == null && job.Keys.Length != 0 && job.OutputKeys.Length == 0)
                     reason = "跨版本仅支持 3K 到 10K";
                 if (job.Block != reason || previous != job.Route)
@@ -1320,6 +1341,8 @@ namespace KeySkin
             }
 
             // Tab 1: 转换设置
+            Show("ShadeCard",Target!=ConvertTarget.OsuMania);
+            Show("ShadeOptions",On("Shade"));
             Show("HandsCard",Target!=ConvertTarget.OsuMania);
             Show("HandsOptions",On("Hands"));
             Text("HandsBadge").Text=On("Hands")?(Get<Slider>("HandsSlider").Value==100?"原尺寸":Num(Get<Slider>("HandsSlider").Value)+"%"):"";

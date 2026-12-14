@@ -16,6 +16,7 @@ local function installKeyBridgeOsuSim()
     local LOG4 = log(4)
     local LOG_400_BASE4 = log(400) / LOG4
     local COUNT_LN_TAIL_AS_NOTE = true
+    local HIT_HISTORY = 60
 
     local prevInit, prevRetry, prevInput, prevUpdate, prevHit, prevFinish = Init, OnRetry, OnInput, Update, OnHit, OnFinish
 
@@ -820,7 +821,7 @@ local function installKeyBridgeOsuSim()
             if hb.mTicks then
                 for i = 1, #hb.mTicks do
                     local t = hb.mTicks[i]
-                    t.alive = false; t.la = 0; t.norm = 0; t.inAvg = false
+                    t.alive = false; t.la = 0; t.norm = 0
                     if t.mod then t.mod.Alpha = 0; t.mod.X = -5000 end
                 end
             end
@@ -828,20 +829,19 @@ local function installKeyBridgeOsuSim()
         hb.ticks, hb.posVec, hb.avgVec, hb.gradeCol = nil, nil, nil, nil
         hb.avgRt, hb.avgCg, hb.lastMean = nil, nil, nil
         hb.head, hb.activeCount, hb.normSum, hb.avgCount, hb.hasAvg = 1, 0, 0.0, 0, false
-        hb.dirty, hb.lastFlush, hb.lastIdx, hb.fading = false, -1e9, 0, false
+        hb.dirty, hb.lastFlush, hb.lastIdx = false, -1e9, 0
     end
 
     local function reset_hit_bar()
         hb.lastMean=nil
         hb.head, hb.activeCount, hb.normSum, hb.avgCount, hb.hasAvg = 1, 0, 0.0, 0, false
-        hb.dirty, hb.lastFlush, hb.lastIdx, hb.fading = false, -1e9, 0, false
+        hb.dirty, hb.lastFlush, hb.lastIdx = false, -1e9, 0
         if hb.ticks then
             for i = 1, #hb.ticks do
                 local t = hb.ticks[i]
                 t.alive = false
                 t.la = 0
                 t.norm = 0
-                t.inAvg = false
                 if t.cg then t.cg.alpha = 0 end
             end
         end
@@ -850,7 +850,7 @@ local function installKeyBridgeOsuSim()
             if hb.mTicks then
                 for i = 1, #hb.mTicks do
                     local t = hb.mTicks[i]
-                    t.alive = false; t.la = 0; t.norm = 0; t.inAvg = false
+                    t.alive = false; t.la = 0; t.norm = 0
                     t.lastX=nil
                     if t.mod then t.mod.Alpha = 0; t.mod.X = -5000 end
                 end
@@ -958,20 +958,19 @@ local function installKeyBridgeOsuSim()
             hb.posVec = U.Vector2(0, 0)
             hb.avgVec = U.Vector2(0, 12.5)
 
-            local Q_CAP = 80
             -- One shared glow sprite. Keep the narrow needle if a client cannot expose the sprite cache.
             local okGlow,glow=pcall(function()
                 return CS.Malody.Scene.Play.Skin.SkinRuntime.instance:GetSprite("kb_hb_tick.png",false)
             end)
             if not okGlow then glow=nil end
             local ticks = {}
-            for i = 1, Q_CAP do
+            for i = 1, HIT_HISTORY do
                 local tgo, trt, timg = add_rect("T" .. i, barGo.transform, glow and 24 or 2.4, glow and 36 or 20, 0, 0, hb.gradeCol[1])
                 if glow then timg.sprite=glow end
                 local tcg = tgo:AddComponent(cgType)
                 tcg.alpha = 0
                 tcg.blocksRaycasts = false
-                ticks[i] = { rt = trt, img = timg, cg = tcg, alive = false, la = 0, norm = 0, inAvg = false }
+                ticks[i] = { rt = trt, img = timg, cg = tcg, alive = false, la = 0, norm = 0 }
             end
             hb.ticks = ticks
 
@@ -1013,7 +1012,7 @@ local function installKeyBridgeOsuSim()
             local mcap = #hb.mTicks
             for i = 1, mcap do
                 local t = hb.mTicks[i]
-                t.alive = false; t.la = 0; t.norm = 0; t.inAvg = false
+                t.alive = false; t.la = 0; t.norm = 0
                 if t.mod then
                     t.mod.ScaleX = relSc
                     t.mod.ScaleY = relSc
@@ -1031,51 +1030,33 @@ local function installKeyBridgeOsuSim()
         end
     end
 
-    -- Decay only the live suffix of the ring. After the last visible hit
-    -- Update goes idle again. Never allocate or poll the Unity clock per tick.
-    -- All hits in a chord get the same lifetime. Time is already divided
-    -- by the speed mod. Keep full brightness for 1.2 s, fade for 2.8 s.
-    local function fade_ticks(pool, now, mobile)
+    -- Recent inputs stay visible through rests. Only five rank boundaries
+    -- change opacity on a single hit; batch chords into one pass per flush.
+    local function rank_ticks(pool, mobile)
         local p,cap=hb.lastIdx,#pool
-        local peak=mobile and 100 or 1
-        local step=peak*0.035
-        for _=1,hb.activeCount do
+        for rank=1,hb.activeCount do
             local t=pool[p]
-            if not t.born or t.born>now then t.born=now end
-            local age=now-t.born
-            local a=age<=1200 and peak or max(0,(4000-age)/2800)*peak
-            if abs(a-t.la)>=step or (a==0 and t.la~=0) then
-                t.la=a
-                if mobile then
-                    if t.mod then t.mod.Alpha=floor(a+0.5) end
-                else t.cg.alpha=a end
-            end
-            if age>=4000 then
-                if t.inAvg then
-                    hb.normSum=hb.normSum-t.norm
-                    hb.avgCount=hb.avgCount-1
-                    t.inAvg=false
-                end
-                t.alive=false
-                hb.activeCount=hb.activeCount-1
+            local alpha=rank<=4 and 100 or rank<=12 and 78 or rank<=24 and 59
+                or rank<=40 and 42 or rank<=52 and 28 or 16
+            local value=mobile and alpha or alpha*.01
+            if t.la~=value then
+                t.la=value
+                if mobile then t.mod.Alpha=value else t.cg.alpha=value end
             end
             p=p-1
             if p<1 then p=cap end
         end
-        if hb.activeCount==0 then hb.normSum=0 end
-        hb.dirty=hb.activeCount>0
-        hb.fading=hb.dirty
     end
 
     local function flush_hit_bar(now_ms, force)
         if not hb.dirty then return end
-        if (not force) and now_ms and now_ms>=hb.lastFlush and (now_ms - hb.lastFlush) < (hb.fading and 33 or 16) then return end
+        if (not force) and now_ms and now_ms>=hb.lastFlush and (now_ms - hb.lastFlush) < 16 then return end
         hb.dirty = false
         if now_ms then hb.lastFlush = now_ms end
         local idx = hb.lastIdx
         local ticks = hb.ticks
         if hb.rootGo and ticks and idx > 0 then
-            fade_ticks(ticks,now_ms or 0,false)
+            rank_ticks(ticks,false)
             if hb.avgCount > 0 then
                 if not hb.hasAvg then
                     hb.hasAvg = true
@@ -1094,7 +1075,7 @@ local function installKeyBridgeOsuSim()
             end
         elseif hb.modMode and hb.mTicks and #hb.mTicks > 0 and idx > 0 then
             local mticks = hb.mTicks
-            fade_ticks(mticks,now_ms or 0,true)
+            rank_ticks(mticks,true)
             if hb.avgCount > 0 and hb.mAvg then
                 local meanNorm = clamp(hb.normSum / hb.avgCount, -1.0, 1.0)
                 if hb.lastMean~=meanNorm then
@@ -1113,82 +1094,39 @@ local function installKeyBridgeOsuSim()
     end
 
     local function push_hit_bar(off_song, jr)
-        if not off_song or not jr or jr < 1 then return end
-        local halfSpan = hb.halfSpan or max(1.0, W.meh)
-        -- Convention: positive offset (Early) = LEFT (-), negative offset (Late) = RIGHT (+)
-        local norm = clamp(-off_song / halfSpan, -1.0, 1.0)
-        local maxAvgGrade = hb.malodyMode and 3 or 5
-        local ticks = hb.ticks
-        if hb.rootGo and ticks and hb.gradeCol and hb.gradeCol[jr] then
-            local bi = norm * 160
-            if bi < -160 then bi = -160 elseif bi > 160 then bi = 160 end
-
-            local cap = #ticks
-            local idx = hb.head
-            hb.head = (idx % cap) + 1
-            local t = ticks[idx]
-            if t.alive then
-                -- Evict oldest slot's contribution from exact FIFO rolling mean
-                if t.inAvg then
-                    hb.normSum = hb.normSum - t.norm
-                    hb.avgCount = hb.avgCount - 1
-                end
-            else
-                t.alive = true
-                hb.activeCount = hb.activeCount + 1
-            end
-            if t.lastX~=bi then
-                hb.posVec.x=bi
+        if not off_song or not jr or jr<1 or jr>(hb.malodyMode and 3 or 5) then return end
+        local mobile=hb.modMode
+        local pool=mobile and hb.mTicks or hb.ticks
+        if not pool or #pool==0 or (not mobile and not hb.rootGo) then return end
+        -- Positive error is early (left). Both renderers share one FIFO.
+        local norm=clamp(-off_song/(hb.halfSpan or max(1.0,W.meh)),-1,1)
+        local idx=hb.head
+        local t=pool[idx]
+        if t.alive then
+            hb.normSum=hb.normSum-t.norm
+        else
+            t.alive=true
+            hb.activeCount=hb.activeCount+1
+        end
+        t.norm=norm
+        hb.normSum=hb.normSum+norm
+        hb.avgCount=hb.activeCount
+        hb.head=idx%#pool+1
+        hb.lastIdx=idx
+        hb.dirty=true
+        if mobile then
+            if t.lastX==nil then t.mod.Y=hb.mBgY end
+            if t.lastX~=norm then t.mod.X=hb.mBgX+norm*hb.mHalfW; t.lastX=norm end
+            if t.la~=100 then t.la=100; t.mod.Alpha=100 end
+        else
+            local x=norm*160
+            if t.lastX~=x then
+                hb.posVec.x=x
                 t.rt.anchoredPosition=hb.posVec
-                t.lastX=bi
+                t.lastX=x
             end
             if t.lastGrade~=jr then t.img.color=hb.gradeCol[jr]; t.lastGrade=jr end
-            if t.la ~= 1.0 then t.la = 1.0; t.cg.alpha = 1.0 end
-
-            if jr <= maxAvgGrade then
-                t.norm = norm
-                t.inAvg = true
-                hb.normSum = hb.normSum + norm
-                hb.avgCount = hb.avgCount + 1
-            else
-                t.norm = 0
-                t.inAvg = false
-            end
-            t.born=nil
-            hb.lastIdx = idx
-            hb.dirty,hb.fading = true,false
-        elseif hb.modMode and hb.mTicks and #hb.mTicks > 0 then
-            local mticks = hb.mTicks
-            local cap = #mticks
-            local idx = hb.head
-            hb.head = (idx % cap) + 1
-            local t = mticks[idx]
-            if t.alive then
-                if t.inAvg then
-                    hb.normSum = hb.normSum - t.norm
-                    hb.avgCount = hb.avgCount - 1
-                end
-            else
-                t.alive = true
-                hb.activeCount = hb.activeCount + 1
-            end
-            if t.mod then
-                if t.lastX==nil then t.mod.Y=hb.mBgY end
-                if t.lastX~=norm then t.mod.X=hb.mBgX+norm*hb.mHalfW; t.lastX=norm end
-                if t.la ~= 100 then t.la = 100; t.mod.Alpha = 100 end
-            end
-            if jr <= maxAvgGrade then
-                t.norm = norm
-                t.inAvg = true
-                hb.normSum = hb.normSum + norm
-                hb.avgCount = hb.avgCount + 1
-            else
-                t.norm = 0
-                t.inAvg = false
-            end
-            t.born=nil
-            hb.lastIdx = idx
-            hb.dirty,hb.fading = true,false
+            if t.la~=1 then t.la=1; t.cg.alpha=1 end
         end
     end
 
@@ -2080,11 +2018,11 @@ local function installKeyBridgeOsuSim()
             pcall(function() hb.mAvg.Alpha = 0; hb.mAvg.X = -5000 end)
         end
         -- Stop at the last packaged slot, including earlier 20-slot skins.
-        for i = 1, 80 do
+        for i = 1, HIT_HISTORY do
             local tm = Module:Find("kb_hb_t" .. i)
             if not tm then break end
             pcall(function() tm.Alpha = 0; tm.X = -5000 end)
-            hb.mTicks[i] = { mod = tm, alive = false, la = 0, norm = 0, inAvg = false }
+            hb.mTicks[i] = { mod = tm, alive = false, la = 0, norm = 0 }
         end
 
         active = get_bool_var("Osu 实时显示 (Acc/Score)", true)

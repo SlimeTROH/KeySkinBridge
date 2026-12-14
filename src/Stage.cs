@@ -14,6 +14,12 @@ namespace KeySkin
     {
         double aspect;
         internal double HandsScale=1, DeviceAspect;
+        TopCover shade;
+        internal TopCover Shade
+        {
+            get=>shade;
+            set { if(!Equals(value,shade)) { shade=value;track=null;InvalidateVisual(); } }
+        }
         internal void DragWidget(int index,double[] data)
         {
             if(options!=null) WriteWidget(options,index,data);
@@ -225,11 +231,30 @@ namespace KeySkin
             // Keys above notes (default)
             if (!source.KeysUnderNotes) DrawKeys(dc, h);
 
+            DrawCover(dc);
             // Layer 2: TrackAbove (stage bottom cover, hit burst glow)
             DrawElements(dc, PreviewLayer.TrackAbove);
 
             // Layer 3: Foreground (HP bar, progress bar, native score/acc/combo/judge)
             DrawElements(dc, PreviewLayer.Foreground);
+        }
+
+        void DrawCover(DrawingContext dc)
+        {
+            var o=Shade;
+            if(o==null)
+            {
+                var old=source.SavedCover;
+                if(old?.Image!=null)
+                    dc.DrawImage(old.Image,new Rect(ScreenPoint(old.X,old.Y),new Size(old.W*area.Width,old.H*area.Height)));
+                return;
+            }
+            if(o.Opacity==0) return;
+            var c=Color.FromArgb((byte)Math.Round(255*o.Opacity/100d),0,0,0);
+            var brush=new LinearGradientBrush(c,Color.FromArgb(0,0,0,0),new Point(0,0),new Point(0,1));
+            brush.GradientStops.Add(new GradientStop(c,1-o.Fade/100d));
+            dc.DrawRectangle(o.Fade==0?(Brush)new SolidColorBrush(c):brush,null,new Rect(
+                area.X+area.Width*o.Left/100,area.Y+area.Height*o.Top/100,area.Width*o.Width/100,area.Height*o.Height/100));
         }
 
         void DrawKeys(DrawingContext dc, double h)

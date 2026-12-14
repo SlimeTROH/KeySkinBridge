@@ -60,44 +60,44 @@ namespace KeySkin
                 (source == SkinFormat.Malody4 && target != ConvertTarget.OsuMania && !nativeNotes ? 1 : 0);
 
         internal static bool FromV(string input) => DetectFormat(input)==SkinFormat.MalodyV;
-        public static Result Convert(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,bool? reverse=null,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null)
+        public static Result Convert(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,bool? reverse=null,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null,TopCover cover=null)
         {
             var target=reverse.HasValue?(reverse.Value?ConvertTarget.Malody4:ConvertTarget.MalodyV):ConvertTarget.Auto;
-            return Convert(input,output,target,log,compensation,sourceAspectRatio,stockPath,nativeNotes,judgeMode,lnCutPx,osuSim,hands);
+            return Convert(input,output,target,log,compensation,sourceAspectRatio,stockPath,nativeNotes,judgeMode,lnCutPx,osuSim,hands,cover);
         }
-        public static Result Convert(string input,string output,ConvertTarget target,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null)
+        public static Result Convert(string input,string output,ConvertTarget target,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null,TopCover cover=null)
         {
-            if(hands.HasValue)
+            if(hands.HasValue || cover!=null)
             {
                 if(hands<SmallHands.MinimumPercent || hands>100) throw new ArgumentOutOfRangeException(nameof(hands));
                 var source=DetectFormat(input);
                 if(target==ConvertTarget.OsuMania || (target==ConvertTarget.LnCutOnly && source==SkinFormat.OsuMania))
-                    throw new InvalidOperationException("小手手模式需要 Malody 4.x 或 V 输出。");
+                    throw new InvalidOperationException("画面调整需要 Malody 4.x 或 V 输出。");
                 if(target==ConvertTarget.MalodyV && source==SkinFormat.MalodyV) target=ConvertTarget.LnCutOnly;
                 if((target==ConvertTarget.Malody4 || target==ConvertTarget.LnCutOnly) && source==SkinFormat.Malody4)
-                    return SmallHands.Legacy(input,output,log,sourceAspectRatio,hands.Value,stockPath);
-                log("  小手手模式   ·   "+hands+"%   ·   "+(hands<100?"等比居中":"原尺寸"));
+                    return SmallHands.Legacy(input,output,log,sourceAspectRatio,hands??100,stockPath,cover:cover,keepScale:!hands.HasValue);
+                if(hands.HasValue) log("  小手手模式   ·   "+hands+"%   ·   "+(hands<100?"等比居中":"原尺寸"));
             }
             if(target==ConvertTarget.LnCutOnly)
-                return LnCutAdjust.Adjust(input,output,log,lnCutPx,sourceAspectRatio,stockPath,osuSim,hands);
+                return LnCutAdjust.Adjust(input,output,log,lnCutPx,sourceAspectRatio,stockPath,osuSim,hands,cover);
             var format=DetectFormat(input);
             if(target==ConvertTarget.MalodyBoth && format!=SkinFormat.OsuMania)
                 throw new InvalidDataException("双版本输出仅适用于 osu!mania 输入。混合队列请选择自动匹配。");
             if(target==ConvertTarget.OsuMania)
                 return MalodyToOsu.Convert(input,output,log,sourceAspectRatio,compensation,stockPath,judgeMode,lnCutPx);
             if(format==SkinFormat.OsuMania)
-                return OsuToMalody.Convert(input,output,target,log,compensation,sourceAspectRatio,nativeNotes,judgeMode,lnCutPx,osuSim,hands);
+                return OsuToMalody.Convert(input,output,target,log,compensation,sourceAspectRatio,nativeNotes,judgeMode,lnCutPx,osuSim,hands,cover);
             if(format==SkinFormat.MalodyV)
             {
                 if(target==ConvertTarget.MalodyV)
                     throw new InvalidDataException("当前输入已是 Malody V 皮肤，请选择转为 Malody 4.x 或 osu!mania（或使用「同版本投机取巧 / V附加功能」模式）。");
-                return ReverseSkin.ConvertPackage(input,output,log,sourceAspectRatio,compensation,lnCutPx,hands);
+                return ReverseSkin.ConvertPackage(input,output,log,sourceAspectRatio,compensation,lnCutPx,hands,cover);
             }
             if(target==ConvertTarget.Malody4)
                 throw new InvalidDataException("当前输入已是 Malody 4.x 皮肤，请选择转为 Malody V 或 osu!mania。");
-            return Convert4xToV(input,output,log,compensation,sourceAspectRatio,stockPath,nativeNotes,lnCutPx:lnCutPx,osuSim:osuSim,hands:hands);
+            return Convert4xToV(input,output,log,compensation,sourceAspectRatio,stockPath,nativeNotes,lnCutPx:lnCutPx,osuSim:osuSim,hands:hands,cover:cover);
         }
-        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,Dictionary<int,OsuAnim[]> judgeSets=null,JudgeMode judgeMode=JudgeMode.AutoDerive,int? hands=null)
+        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,Dictionary<int,OsuAnim[]> judgeSets=null,JudgeMode judgeMode=JudgeMode.AutoDerive,int? hands=null,TopCover cover=null)
         {
             var result=new Result();
             output=Path.GetFullPath(output);
@@ -159,11 +159,21 @@ namespace KeySkin
                             if(osuSim!=null && osuSim.HasAnyOutput)
                                 doc.Warn("已启用 Malody V 实时 osu! 模拟（与原 Acc/Score 同步显示 · 自动识别 Turbo 尾判 · 已自动写入游戏内皮肤变量）。");
                             var sounds=SkinAudio.Build(doc,skin);
-                            string cover=Get(info,"cover","");
+                            string coverPath=Get(info,"cover","");
                             var coverDir=Archive.Dir(infoPath??entry.Value);
-                            var p=pictures.File(coverDir,cover);
-                            if(p==null && cover!="") doc.Warn("封面不存在，改用首张皮肤图片。");
+                            var p=pictures.File(coverDir,coverPath);
+                            if(p==null && coverPath!="") doc.Warn("封面不存在，改用首张皮肤图片。");
                             skin.Cover=(p??pictures.Used.FirstOrDefault())?.File??"";
+                            if(cover!=null)
+                            {
+                                skin.Title=cover.Tag(skin.Title);
+                                filename=cover.Tag(filename);
+                                if(cover.Opacity>0)
+                                {
+                                    skin.Modules.Add(cover.Image());
+                                    osuSimAssets[TopCover.File]=cover.Texture();
+                                }
+                            }
                             var layout=skin.Encode();
                             var used=pictures.Used.Where(pic=>pic.File==skin.Cover ||
                                 layout.UsesImage(pic.File) || skin.UsesScriptImage(pic.File)).ToList();
