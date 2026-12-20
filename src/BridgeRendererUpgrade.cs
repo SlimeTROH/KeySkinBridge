@@ -50,23 +50,32 @@ namespace KeySkin
             return last<0 || last-start>131072 ? null : script.Substring(start,last+4-start);
         }
 
-        // Only splice an unmodified Bridge template. The 2.1.3–12 lane
+        // Only splice an unmodified Bridge template. The 2.1.3–13 lane
         // renderer has the same cap/quad ABI on both flat and tilted tracks.
         static readonly string[] ShortLaneTemplates = {
+            "0f1ff1d9324a04a9c157489004eb23020fcc5e5480ffec5d516b6c0818eb0abe",
             "3362ec998de2cc99275aa485e33988c3603481f4120626ed1568569e48b8c376",
             "2af4b9b9080ae650908c2521603e72b306518d17433de499cae16747a3abdc55",
             "c44607fbeec20450803827f96d5e5347a8b3a77a2ae0dd4d56e5af3be91729c1",
             "bf9ada91a6a1d79bf83e96789538610ad8baa15142ea7318678a2666d98301fa"
         };
         static readonly string[] ShortNativeTemplates = {
+            "bdff19ba88e2627da257dd10936a5c3b66ac9aab3c0bce310e2d02e3eadfd95f",
             "711b1122fb4bc6397b20d045c548d1f56971eb8a6e18c1c4447fc3c0764ed861",
             "5a70a9e12a0eaf0807e58cbc00681c45e0f2af1d755941467fbbd9d39c4d3077",
             "a3ade7ddafd4c08579c703ecdb3917f01674110ec57aef4f27e0d24ef047d28c"
         };
 
         static readonly string[] PriorPoolTemplates = {
+            "42c6cdd82198a12878ea1abe3773fdbf23e4f254d8ff62a5c24a1191e6d7cfcb",
             "8e637357e1bcb1eb344130ad68d5901428daed892d48665cf5ef8d35bd8cffb6"
         };
+
+        internal const string BehaviorMarker="-- Legacy input flags belong to each lane.";
+
+        internal static string NativeHoldBehavior(int keys) =>
+            Template("NoteBehavior").Replace("NOTE_BEHAVIOR","")
+                .Replace("KEYCOUNT",keys.ToString(CultureInfo.InvariantCulture));
 
         internal static string UpgradeNoteTiming(string original, int keys, ShortHolds limits)
         {
@@ -84,6 +93,16 @@ namespace KeySkin
                     string updated=template.Replace(slots,flags.Value).Replace("    local keys=KEYCOUNT\n",count);
                     return ReplaceBlock(upgraded,start,block,updated);
                 }
+            }
+            else if(upgraded!=original && s.Contains("-- [KeyBridge-LnCut-Standalone-Begin]") &&
+                    !s.Contains(BehaviorMarker))
+            {
+                // An older standalone native adapter has no note pool. Only
+                // insert after a verified template, before the cleanup wrapper.
+                const string end="\ninstallKeyBridgeLnCut()";
+                int at=s.IndexOf(end,StringComparison.Ordinal);
+                if(at>=0 && at==s.LastIndexOf(end,StringComparison.Ordinal))
+                    return ReplaceBlock(upgraded,at,end,end+"\n"+NativeHoldBehavior(keys));
             }
             return upgraded;
         }

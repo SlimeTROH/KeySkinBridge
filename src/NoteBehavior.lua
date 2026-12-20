@@ -1,16 +1,16 @@
 -- Legacy input flags belong to each lane.
--- Preserve V's player hold-head preference and Hold_End retirement on
--- multi-part holds. Single-body holds and legacy tap/miss flags still adapt here.
+-- A release can finish scoring before the tail reaches the judgement line.
+-- Delay only the matching visual's retirement. Never touch the processor.
 do
     local lanes={NOTE_BEHAVIOR}
     local keys=KEYCOUNT
     local prevInit,prevUpdate,prevHit,prevRetry,prevFinish=Init,Update,OnHit,OnRetry,OnFinish
     local root,layer,viewType,mode,flags,listener
-    local fields,items,watch={},{},{}
+    local fields,items={},{}
     local ready=false
     local poolField,versionField,lastPool,lastVersion,lastCount
     local pending,live={},{}
-    local early={}
+    local standalone=not notePool and not next(lanes)
     local function field(obj,name)
         local f=fields[name]
         if not f then
@@ -21,19 +21,14 @@ do
         return f
     end
 
-    -- Hold_End may be sent before a short head reaches the line. Delay
-    -- only the view's retirement, never the engine's hold or score state.
-    local function deferEarlyEnd(view,note)
-        local e=early[view]
-        if not e then return end
-        if e.note~=note then early[view]=nil;return end
+    -- V sets cex on PlayNoteKey before notifying the skin. Keep the
+    -- original anchor and let V scroll the unconsumed body after key-up.
+    local function deferEarlyEnd(view,e)
+        if not e.finish or not Game.Time then return end
         local done=field(view,'cex')
-        if Game:Time()>=e.start then
-            if e.retired then done:SetValue(view,true) end
-            early[view]=nil
-        elseif done:GetValue(view) then
-            e.retired=true
+        if done:GetValue(view) and Game:Time()<e.finish then
             done:SetValue(view,false)
+            e.deferred=true
         end
     end
 
@@ -49,14 +44,15 @@ do
     end
 
     local function follow(view,note)
-        if watch[view] then
-            if watch[view]~=note then watch[view]=nil
-            elseif note and view.holdHeadType~=mode.None and field(view,'cpx'):GetValue(view).headRatio>=1 then
-                field(view,'cex'):SetValue(view,true);watch[view]=nil
-            end
+        local e=pending[view]
+        if e.note~=note then pending[view]=nil;return end
+        if e.deferred then
+            if Game:Time()<e.finish then return end
+        elseif view.holdHeadType==mode.None or field(view,'cpx'):GetValue(view).headRatio<1 then
+            return
         end
-        deferEarlyEnd(view,note)
-        if not watch[view] and not early[view] then pending[view]=nil end
+        field(view,'cex'):SetValue(view,true)
+        pending[view]=nil
     end
 
     local function allocated()
@@ -74,7 +70,7 @@ do
             if pool then
                 version=versionField:GetValue(pool)
                 if pool==lastPool and version==lastVersion and count==lastCount then
-                    for view,note in pairs(pending) do follow(view,note) end
+                    for view,e in pairs(pending) do follow(view,e.note) end
                     return
                 end
             end
@@ -83,8 +79,12 @@ do
         -- shifts sibling indices, so even entries below count may be different.
         if lastCount and (count<lastCount or pool~=lastPool) then
             items,live={},{}
-            pending={}
-            if pool~=lastPool then watch,early={},{} end
+            if pool~=lastPool then pending={}
+            else
+                for view in pairs(pending) do
+                    if view:Equals(nil) or not view.gameObject.activeInHierarchy then pending[view]=nil end
+                end
+            end
         end
         local n=0
         for i=0,count-1 do
@@ -106,16 +106,12 @@ do
                     entry.lane=math.floor(tr.anchorMin.x*keys+.5)+1
                     local rule=lanes[entry.lane]
                     entry.hold=note and field(note,'end'):GetValue(note)~=nil
-                    if watch[view] and watch[view]~=note then watch[view]=nil end
                     if entry.hold and rule and rule.hold then configure(view,rule) end
                 end
-                if watch[view] or early[view] then
-                    pending[view]=entry.note
-                    follow(view,entry.note)
-                else pending[view]=nil end
+                if pending[view] then follow(view,entry.note) end
             else
                 entry.lane,entry.note,entry.hold=nil,nil,nil
-                if view then watch[view]=nil;pending[view]=nil;early[view]=nil end
+                if view then pending[view]=nil end
             end
         end
         lastPool,lastVersion,lastCount=pool,version,count
@@ -152,16 +148,23 @@ do
         Game:Log('KeyBridge note behavior: '..tostring(err))
     end
 
+    local function refreshStandalone()
+        for view,e in pairs(pending) do
+            if view:Equals(nil) or not view.gameObject.activeInHierarchy then pending[view]=nil
+            else follow(view,field(view,'szw'):GetValue(view)) end
+        end
+    end
+
     local function refresh()
         if ready then
-            local ok,err=pcall(allocated)
+            local ok,err=pcall(standalone and refreshStandalone or allocated)
             if not ok then failed(err) end
         end
     end
 
-    function Init()
-        if prevInit then prevInit() end
-        detach();fields,items,watch,early={},{},{},{}
+    function Init(...)
+        if prevInit then prevInit(...) end
+        detach();fields,items={},{}
         local ok,err=pcall(function()
             xlua.load_assembly('Assembly-CSharp')
             root=assert(CS.UnityEngine.GameObject.Find(
@@ -169,6 +172,9 @@ do
             viewType=typeof(CS.Malody.Scene.Play.Note.PlayNoteKey)
             mode=CS.Malody.Scene.Play.Note.PlayNoteHoldRuntime.HeadType
             flags=CS.System.Reflection.BindingFlags.__CastFrom(52)
+            -- Existing V packages need release handling only. Do not add
+            -- a second pool walk or another layer callback to their script.
+            if standalone then return end
             layer=root:GetComponent(typeof(CS.Malody.Play.NoteLayer))
             if layer then
                 if layer.GetType then
@@ -188,82 +194,80 @@ do
             end
         end)
         ready=ok
-        if ready then refresh() else failed(err) end
+        if not ok then failed(err) elseif not standalone then refresh() end
     end
 
     local function hit()
         local event=Game:HitEvent()
         if not event then return end
-        -- bgj.uqk (0x35AE65) leaves carrier/HitX stale when Hold_End carries no
-        -- basic grade bits (grade==0). V's native PlayNoteKey.OnHit already retired it.
         local grade=event:JudgeResult()
         if grade==0 then
-            -- Do not trust the stale carrier or lane on this notification.
-            for view in pairs(early) do deferEarlyEnd(view,field(view,'szw'):GetValue(view)) end
+            -- Hold_End without grade bits can report a stale lane and
+            -- carrier. Only a tracked view with its own cex set can retire.
+            for view,e in pairs(pending) do
+                if field(view,'szw'):GetValue(view)==e.note then deferEarlyEnd(view,e) end
+            end
             return
         end
-        local rule=lanes[event:HitX()]
-        if not rule then return end
+        local lane=event:HitX()
+        local rule=lanes[lane]
         local hold=event:NoteType()==2
-        if hold and not rule.hold or not hold and not rule.tap then return end
+        if not hold and (not rule or not rule.tap) then return end
         local carrier=field(event,'bhs'):GetValue(event)
-        -- 0x54C629 reads the live view from this carrier; an inactive note
-        -- can already have returned its view to the layer.
         local view=carrier and field(carrier,'syb'):GetValue(carrier)
         if not view or not viewType:IsInstanceOfType(view) then return end
         if field(view,'szu'):GetValue(view)~=carrier then return end
         local finished=field(view,'cex')
-        if hold then
+        if not hold then
+            if grade==4 or (rule.flags%2==0 and grade>=1 and grade<=3) then
+                finished:SetValue(view,false)
+            end
+            return
+        end
+        if rule and rule.hold and rule.single then
             configure(view,rule)
-            if rule.single then
-                if rule.flags%2==1 and grade>=1 and grade<=3
-                    and event:Time()+event:Offset()==event:NoteTime() then
-                    finished:SetValue(view,true)
-                elseif finished:GetValue(view) then
-                    finished:SetValue(view,false)
-                end
-            elseif view.holdHeadType~=mode.None then
-                -- Retire collapsed hold caps once shortened to the tail, while
-                -- keeping V's immediate Hold_End retirement intact.
-                local note=field(view,'szw'):GetValue(view)
-                if note then
-                    watch[view]=note
-                    pending[view]=note
-                end
+            if rule.flags%2==1 and grade>=1 and grade<=3
+                and event:Time()+event:Offset()==event:NoteTime() then
+                finished:SetValue(view,true)
+                return
             end
-            if grade>=1 and grade<=3 and event.Offset and event:Offset()>0 then
-                local note=field(view,'szw'):GetValue(view)
-                local start=note and note.start and note.start.Offset
-                if start and Game.Time and Game:Time()<start and math.abs(event:NoteTime()-start)<2 then
-                    early[view]={note=note,start=start}
-                    pending[view]=note
-                    deferEarlyEnd(view,note)
-                end
-            end
-        elseif grade==4 or (rule.flags%2==0 and grade>=1 and grade<=3) then
+        end
+        local note=field(view,'szw'):GetValue(view)
+        if not note then return end
+        local e=pending[view]
+        if not e or e.note~=note then
+            local last=note['end']
+            -- Use the assigned note's end even on a tail miss. The event's
+            -- NoteTime can still point to its head, and scoring can end
+            -- before a very short hold has even crossed the judgement line.
+            e={note=note,finish=last and last.Offset}
+            pending[view]=e
+        end
+        deferEarlyEnd(view,e)
+        if rule and rule.hold and rule.single and not e.deferred and finished:GetValue(view) then
             finished:SetValue(view,false)
         end
     end
 
-    function OnHit()
-        if prevHit then prevHit() end
+    function OnHit(...)
+        if prevHit then prevHit(...) end
         if ready then
             local ok,err=pcall(hit)
             if not ok then failed(err) end
         end
     end
-    function Update()
-        if prevUpdate then prevUpdate() end
-        if not listener then refresh() end
+    function Update(...)
+        if prevUpdate then prevUpdate(...) end
+        if not listener and (not standalone or next(pending)) then refresh() end
     end
-    function OnRetry()
+    function OnRetry(...)
         if notePool then notePool.items,notePool.count,notePool.live=nil,nil,nil end
         pending,live,lastPool,lastVersion,lastCount={},{},nil,nil,nil
-        items,watch,early={},{},{}
-        if prevRetry then prevRetry() end
+        items={}
+        if prevRetry then return prevRetry(...) end
     end
     function OnFinish(...)
-        ready=false;detach();items,fields,watch,early={},{},{},{}
+        ready=false;detach();items,fields={},{}
         root,layer=nil,nil
         if prevFinish then return prevFinish(...) end
     end

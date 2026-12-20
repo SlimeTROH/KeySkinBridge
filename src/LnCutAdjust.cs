@@ -625,10 +625,11 @@ namespace KeySkin
             string baseLua = osuSimOn ? StripBlock(existingLua, OsuSim.LuaMarkerBegin, OsuSim.LuaMarkerEnd) : existingLua;
             var limits = baseLua.Contains("local function minimumSpan(path,t)") ? new ShortHolds() :
                 ShortHolds.FromPackage(archive,rootDir,skin,keys,baseLua);
-            if (cutMatch.Success)
+            bool hasBehavior = baseLua.Contains(BridgeRendererUpgrade.BehaviorMarker);
+            if (cutMatch.Success || hasBehavior)
             {
                 string updated = BridgeRendererUpgrade.UpgradeNoteTiming(baseLua,keys,limits);
-                if (updated != baseLua) log("     · 已更新长条滚动与提前命中显示逻辑，保留原素材和判定。");
+                if (updated != baseLua) log("     · 已更新长条滚动和提前松手的显示逻辑，保留原素材和判定。");
                 baseLua = updated;
             }
             if (osuSimOn)
@@ -652,7 +653,7 @@ namespace KeySkin
             {
                 // Keep the shared scene lifecycle and in-game LN cut variable.
                 string cleanOrig = StripBlock(baseLua, StandaloneMarkerBegin, StandaloneMarkerEnd).TrimEnd();
-                string block = BuildStandaloneVLua(targetCut, keys, limits);
+                string block = BuildStandaloneVLua(targetCut, keys, limits, !hasBehavior);
                 finalLua = cleanOrig.Length > 0 ? (cleanOrig + "\n\n" + block) : block;
             }
             else
@@ -819,7 +820,7 @@ namespace KeySkin
             return script;
         }
 
-        static string BuildStandaloneVLua(double cutPx, int keys, ShortHolds limits)
+        static string BuildStandaloneVLua(double cutPx, int keys, ShortHolds limits, bool addBehavior)
         {
             var sb = new StringBuilder();
             sb.AppendLine(StandaloneMarkerBegin);
@@ -827,6 +828,7 @@ namespace KeySkin
             sb.AppendLine(ReadEmbeddedLua("UnityListeners.lua"));
             sb.AppendLine(limits.Apply(ReadEmbeddedLua("LnCutStandalone.lua"))
                 .Replace("LN_CUT_PX", cutPx.ToString("0.##", CultureInfo.InvariantCulture)));
+            if(addBehavior) sb.AppendLine(BridgeRendererUpgrade.NativeHoldBehavior(keys));
             sb.AppendLine(Skin.SceneCleanup(keys));
             sb.AppendLine("end");
             sb.AppendLine(StandaloneMarkerEnd);

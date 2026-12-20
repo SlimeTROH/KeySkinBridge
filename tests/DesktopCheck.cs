@@ -1,4 +1,4 @@
-// Build with ./build.ps1 -DesktopCheck. Runs on an STA dispatcher with no Window or desktop interaction.
+// Build with ./build.ps1 -DesktopCheck. Runs on an STA dispatcher without displaying windows.
 using KeySkin;
 using System;
 using System.IO;
@@ -37,9 +37,9 @@ internal static class DesktopCheck
         Snapshot(name, width, height, scale);
     }
 
-    static RenderTargetBitmap Snapshot(string name, int width, int height, double scale)
+    static RenderTargetBitmap Snapshot(string name, int width, int height, double scale, FrameworkElement element = null)
     {
-        var view = studio.Root;
+        var view = element ?? studio.Root;
         view.UpdateLayout();
         var frame = new RenderTargetBitmap((int)(width * scale), (int)(height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
         frame.Render(view);
@@ -251,10 +251,52 @@ internal static class DesktopCheck
         Console.WriteLine("Multi-root, routing, preview races, artwork import & transparency OK");
     }
 
+    static void CheckSkinGuide()
+    {
+        // Exercise the real first-run branch without consuming the user's first run.
+        string local = Path.Combine(root, "first-run-" + Guid.NewGuid().ToString("N"));
+        int displayed = 0;
+        SkinGuide.ShowOnce(local, () =>
+        {
+            displayed++;
+            var window = SkinGuide.CreateDialog(null);
+            Check(!window.ShowInTaskbar && window.SizeToContent == SizeToContent.Height, "guide window");
+            var content = (Grid)window.Content;
+            var steps = (ScrollViewer)content.FindName("Steps");
+            var done = (Button)content.FindName("Done");
+            Check(done.IsDefault, "guide must support Enter");
+            foreach (int w in new[] { 476, 342 })
+            {
+                content.Measure(new Size(w, w == 476 ? double.PositiveInfinity : 305));
+                int h = w == 476 ? (int)Math.Ceiling(content.DesiredSize.Height) : 305;
+                content.Arrange(new Rect(0, 0, w, h));
+                content.UpdateLayout();
+                Check(done.IsEnabled && done.ActualWidth >= 100 && done.ActualHeight >= 34, "guide close button");
+                Check(done.TranslatePoint(new Point(0, done.ActualHeight), content).Y <= h, "guide footer clipped");
+                Check(steps.ScrollableWidth == 0, "guide needs horizontal scroll");
+                Check(w == 476 ? steps.ScrollableHeight < 1 : steps.ScrollableHeight > 0, "guide scrolling");
+                Snapshot("v-guide-" + w, w, h, 1, content);
+            }
+            bool closed = false;
+            window.Closed += (s,e) => closed = true;
+            Click(done);
+            Check(closed, "guide did not close");
+        });
+        SkinGuide.ShowOnce(local, () => displayed++);
+        Check(displayed == 1, "guide must not repeat after close");
+        string blocked = Path.Combine(local, "blocked");
+        File.WriteAllText(blocked, "");
+        SkinGuide.ShowOnce(blocked, () => displayed++);
+        Check(displayed == 2, "a read-only profile must still show the guide");
+        Console.WriteLine("First run, repeat launch, unwritable profile and guide sizing OK");
+    }
+
     static async Task Run(string[] args)
     {
         root = Path.GetFullPath("work/ui-check");
         Directory.CreateDirectory(root);
+        CheckSkinGuide();
+        if (args.Length == 1 && args[0] == "--guide") return;
         studio = new Studio();
         var run = View<Button>("Run");
         var list = View<ListBox>("Jobs");
@@ -511,6 +553,7 @@ internal static class DesktopCheck
         await Draw("done");
         Click(View<Button>("HelpButton"));
         await Draw("help");
+        Check(View<Button>("ShowSkinGuide").IsEnabled && View<TextBox>("Manual").Text.Contains("皮肤变量"), "guide missing from help");
         Click(View<Button>("HelpButton"));
 
         await ReviewRegression(dir, file, skin.Path);
@@ -544,6 +587,7 @@ internal static class DesktopCheck
     public static int Main(string[] args)
     {
         var app = DesktopApp.Create();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var d = Dispatcher.CurrentDispatcher;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(d));
         int code = 0;

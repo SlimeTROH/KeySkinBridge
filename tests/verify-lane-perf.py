@@ -103,12 +103,18 @@ if check then
     pool[6].view.szw={GetType=gettype,['end']={}}
     list._version=3
     tick()
-    OnInput()
+    if OnInput then OnInput() end
     screen.width=1330
     tick()
-    typeId,now=3,491
-    OnInput();Update();tick()
-    assert(pool[0].localScale.x==0 and pool[1].localScale.x==1 and pool[6].localScale.x==1,'release after resize or premature neighbor retirement')
+    typeId,now=3,290
+    -- An early key-up alone cannot authoritatively remove a visual. Even
+    -- an already-finalized score leaves the original tail on screen.
+    _kbOsuHoldInfo=function() return true end
+    if OnInput then OnInput() end
+    Update();tick()
+    assert(pool[0].localScale.x==1 and pool[1].localScale.x==1 and pool[6].localScale.x==1,'release hid this hold or its neighbor')
+    assert(pool[0]:Find('Body').rect.height>0,'remaining body lost after release')
+    _kbOsuHoldInfo=nil
     pool[0].view.szw={GetType=gettype,['end']={}}
     list._version=4
     tick()

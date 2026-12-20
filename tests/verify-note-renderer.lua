@@ -142,7 +142,7 @@ function Verify(strips)
  judge(b,3,1,2);assert(b.view.cex==true and indicator.Alpha>0,'early indicator and native tap retirement')
  judge(b,6,1,2);assert(b.view.cex==false,'tap with no hide flag must keep scrolling')
  judge(b,3,1,4);assert(b.view.cex==false,'missed tap must not vanish on input')
- -- Preserve V's native Hold_End retirement (cex=true) and watch active holds until headRatio>=1.
+ -- With no tail time supplied, fall back to the native view lifetime.
  a.view.cpx.isHolding=false
  judge(a,2,2,1);assert(a.view.cex==true,'preserve V Hold_End immediate retirement')
  a.view.cex=false;a.view.cpx.isHolding=true;a.view.cpx.headRatio=.5
@@ -176,6 +176,48 @@ function Verify(strips)
  time=960;judge(a,2,2,0)
  assert(not a.view.cex,'early release must not erase the approaching cap')
  time=999;callbacks.draw();assert(not a.view.cex,'early cap left before the line')
- time=1000;callbacks.draw();assert(a.view.cex,'completed early hold did not retire')
+ time=1000;callbacks.draw();assert(not a.view.cex,'tail truncated when the head crossed the line')
+ time=1039;callbacks.draw();assert(not a.view.cex,'tail ended early')
+ time=1040;callbacks.draw();assert(a.view.cex,'early hold did not retire on time')
+
+ -- A Turbo release can have a MISS or a valid grade, but both can close
+ -- the native view early. The original hold state must stay untouched.
+ local function startHold(at,finish)
+    a.view.szw=data(at,true)
+    a.view.szw.start.Offset=at; a.view.szw['end'].Offset=finish
+    a.view.cex=false
+    a.view.cpx={headType=3,headRatio=.25,isHolding=true}
+    callbacks.draw()
+    time=at
+    event=typed({bhs=a.view.szu,HitX=function()return 2 end,JudgeResult=function()return 1 end,
+       NoteType=function()return 2 end,Time=function()return at end,
+       Offset=function()return 0 end,NoteTime=function()return at end})
+    OnHit()
+ end
+ for _,grade in ipairs({4,2,1,0}) do
+    startHold(1500,2400)
+    time=grade==4 and 1700 or 2320
+    a.view.cpx.isHolding=false
+    event=typed({bhs=grade==0 and b.view.szu or a.view.szu,
+       HitX=function()return grade==0 and 3 or 2 end,JudgeResult=function()return grade end,
+       NoteType=function()return 2 end,Time=function()return time end,
+       Offset=function()return 2400-time end,NoteTime=function()return 1500 end})
+    a.view.cex=true;b.view.cex=true
+    OnHit()
+    assert(not a.view.cex and b.view.cex,'early release or stale lane')
+    assert(not a.view.cpx.isHolding and a.view.cpx.headRatio==.25,'release touched hold state')
+    time=2399;callbacks.draw();assert(not a.view.cex,'lost remaining body')
+    time=2400;callbacks.draw();assert(a.view.cex,'tail did not clear')
+ end
+ -- A pool slot reused before the deadline must not inherit this timer.
+ startHold(3000,3800)
+ time=3180;judge(a,2,2,4);assert(not a.view.cex)
+ a.view.szw=data(3800,true);a.view.cex=false
+ time=3800;callbacks.draw();assert(not a.view.cex,'cleared next hold')
+ startHold(4000,4450)
+ time=4190;judge(a,2,2,0);assert(not a.view.cex)
+ OnRetry();time=4450;callbacks.draw();assert(not a.view.cex,'retry kept a release timer')
+ startHold(5000,5600)
+ time=5600;judge(a,2,2,1);assert(a.view.cex,'late or on-time end was delayed')
  OnRetry();Init();OnFinish();assert(not callbacks.draw,'remove the listener')
 end

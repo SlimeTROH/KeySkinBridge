@@ -184,9 +184,64 @@ _cropped
     print(f"Verified {mode} rotated skew around the legacy anchor on an overscanning atlas sprite.")
 
 
+
+def check_image_signatures(exe):
+    # Malody 4.x permits a static WebP under a PNG filename, including
+    # loose animation frames and TexturePacker sheets shared by several K.
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        colors=Image.new("RGBA",(12,8))
+        colors.putdata([(30+2*x,170-y*11,73+x*4,(0,1,31,80,128,210,254,255)[y])
+                        for y in range(8) for x in range(12)])
+        def webp(lossless):
+            out=BytesIO()
+            colors.save(out,format="WEBP",lossless=lossless,quality=92,exact=True)
+            return out.getvalue()
+        loose,sheet=webp(False),webp(True)
+        archive=root/"mixed.msz"
+        with zipfile.ZipFile(archive,"w") as z:
+            z.writestr("art.png",loose)
+            z.writestr("pack.png",sheet)
+            z.writestr("fx-1.png",sheet)
+            z.writestr("fx-2.png",loose)
+            z.writestr("pack.plist",plistlib.dumps({
+                "frames":{"item.png":{"frame":"{{0,0},{12,8}}","sourceSize":"{12,8}","offset":"{0,0}"}},
+                "metadata":{"textureFileName":"pack.png"}}))
+            z.writestr("base.mui","@unit 720\n@texpack pack\n_loose\n  tex=art.png\n_atlas\n  tex=item.png\n_anim\n  type=3\n  frame=fx/1-2\n")
+            for k in (4,5,6):z.writestr(f"script-key-{k}K.mui","@include base.mui\n")
+        result=root/"output"
+        def convert(src):
+            return subprocess.run([str(exe),"--convert","--to","v","--out",str(result),str(src)],
+                                  capture_output=True,timeout=60)
+        proc=convert(archive)
+        assert proc.returncode==0,(proc.stdout+proc.stderr).decode("utf8","replace")
+        files=list(result.glob("*.msp"))
+        assert len(files)==3
+        for file in files:
+            with zipfile.ZipFile(file) as z:
+                mods=[message(m) for m in message(z.read("info.asm"))[3]]
+                refs={message(m[3][0])[3][0].decode():message(m[7][0]) for m in mods if 7 in m}
+                prefix=refs["_anim"][11][0].decode()
+                for path,original in [(refs["_loose"][1][0].decode(),loose),
+                                      (refs["_atlas"][1][0].decode(),sheet),
+                                      (prefix+"1.png",sheet),(prefix+"2.png",loose)]:
+                    before=Image.open(BytesIO(original)).convert("RGBA")
+                    after=Image.open(BytesIO(z.read(path)))
+                    assert after.format=="PNG" and after.size==before.size
+                    assert after.convert("RGBA").tobytes()==before.tobytes(),path
+        for label,payload in (("broken-webp",loose[:30]),("broken-png",b"bad image")):
+            broken=root/(label+".msz")
+            with zipfile.ZipFile(broken,"w") as z:
+                z.writestr("broken.png",payload)
+                z.writestr("script-key-4K.mui","@unit 720\n_loose\n  tex=broken.png\n")
+            proc=convert(broken)
+            assert proc.returncode!=0 and b"broken.png" in proc.stdout+proc.stderr
+        print("WebP aliases, alpha, atlases, numbered frames, multiple key counts and named decode errors passed.")
+
 if __name__=="__main__":
     exe=Path(sys.argv[1]).resolve()
     run(exe)
+    check_image_signatures(exe)
     check_rotated_skew(exe,(48,34))
     check_rotated_skew(exe,(52,38))
     check_rotated_skew(exe,(52,38),projected=True)

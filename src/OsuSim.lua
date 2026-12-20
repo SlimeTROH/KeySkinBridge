@@ -1872,33 +1872,6 @@ local function installKeyBridgeOsuSim()
         end
     end
 
-    -- Shared hold-release dismiss query for LnCutStandalone.lua & LanePaths.lua:
-    -- Returns true when an LN release is inside the judgeable tail window (hide lingering tail immediately),
-    -- or false when released far mid-body (keep LN visible & falling so player can regrip!).
-    -- When regrip_only=true, returns true ONLY if independent tail-judge engine has already finished this LN.
-    local function query_hold_dismiss(col, st_ms, en_ms, now_ms, regrip_only)
-        if not active then return nil end
-        if use_independent_engine then
-            local lane = lanes_idx[col]
-            if lane then
-                local p0 = max(1, (first_unfinished[col] or 1) - 4)
-                local p1 = min(#lane, (first_unfinished[col] or 1) + 6)
-                for p = p0, p1 do
-                    local idx = lane[p]
-                    local n = chart_notes[idx]
-                    if n and n.hold and abs(n.st - st_ms) < 8 and abs(n.en - en_ms) < 8 then
-                        return obj_finished[idx] == true
-                    end
-                end
-            end
-            if regrip_only then return false end
-            local early_lim = is_score_v2 and (W.miss * 1.5) or W.meh
-            return (en_ms - now_ms) <= early_lim
-        end
-        if regrip_only then return false end
-        return (en_ms - now_ms) <= (is_score_v2 and (W.miss * 1.5) or W.meh)
-    end
-
     local function reset_state()
         for i = 1, 6 do counts[i] = 0; jcnt_dirty[i] = false end
         score_num = 0
@@ -2087,7 +2060,6 @@ local function installKeyBridgeOsuSim()
         set_node_visible("jcnt0", node_jcnt_hdr, active and show_jcnt)
         for i = 1, 6 do set_node_visible("jcnt" .. i, node_jcnt[i], active and show_jcnt) end
         if (not active) and (not hb.show) then
-            _kbOsuHoldInfo = nil
             detach_visual_hooks()
             return
         end
@@ -2105,7 +2077,6 @@ local function installKeyBridgeOsuSim()
 
         if hb.barOnly then
             -- Standalone Malody Hit Error Bar mode (OsuSim OFF): leave native HUD/combo/judge untouched
-            _kbOsuHoldInfo = nil
             use_independent_engine = false
             local _, _, _, judge_lvl = inspect_play_context(0, true)
             if not judge_lvl then
@@ -2152,7 +2123,6 @@ local function installKeyBridgeOsuSim()
         chart_notes = loaded_notes
         use_independent_engine = (not is_auto) and (chart_notes ~= nil) and (#chart_notes > 0)
 
-        _kbOsuHoldInfo = query_hold_dismiss
         reset_state()
         setup_visual_hooks()
     end
@@ -2393,7 +2363,6 @@ local function installKeyBridgeOsuSim()
         hb.barOnly = false
         hb.malodyMode = false
         use_independent_engine = false
-        _kbOsuHoldInfo = nil
         detach_visual_hooks()
         node_score, node_acc, node_combo, node_ratio, node_jcnt_hdr, node_hitbar = nil, nil, nil, nil, nil, nil
         node_jcnt = {}

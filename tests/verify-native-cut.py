@@ -78,12 +78,18 @@ print('60 x 100 chord hold distance calls',calls)
 assert(reads==60)
 if current then
     assert(calls < 150)
-    OnInput();now=600;typ=3;OnInput();Update()
-    pre();assert(not a.Head.sr.enabled and b.Head.sr.enabled,'lane-local release');post()
+    if OnInput then OnInput() end
+    now=440;typ=3
+    if OnInput then OnInput() end
+    if Update then Update() end
+    pre()
+    assert(a.Head.sr.enabled and a.Body.sr.enabled and a.Tail.sr.enabled and b.Head.sr.enabled,'key-up hid an unfinished hold')
+    assert(math.abs(a.Tail.anchoredPosition.y+160)<.001,'tail shortening lost after release')
+    post()
     assert(views[6].Head.sr.enabled,"release leaked to another hold")
     a.view.szu=carrier(2,10,300)
     pool._version=2
-    pre();assert(a.Head.sr.enabled and a.Body.sr.enabled,'reused hold must clear vanished');post()
+    pre();assert(a.Head.sr.enabled and a.Body.sr.enabled,'reused hold must be visible');post()
     -- Short body, custom anchor, and a disabled native body must survive a render.
     a.Body.sr.enabled=false
     a.Tail.anchoredPosition=vec(2,8)
@@ -106,7 +112,9 @@ if current then
     a.view.szu.sye={DynamicScrollVisual={IsValid=true}}
     a.Body.sr.size=vec(50,250)
     pre();assert(a.Body.sr.enabled,"dynamic cut ignored rendered body");post()
-    now=830;typ=1;OnInput();now=860;typ=3;OnInput();Update()
+    now=830;typ=1;if OnInput then OnInput() end
+    now=860;typ=3;if OnInput then OnInput() end
+    if Update then Update() end
     pre();assert(a.Head.sr.enabled,"early press/release hid a future head");post()
 end
 OnFinish()

@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if xlua: helpers['run_lua'](xlua,code.decode('utf-8-sig'))
     print('Per-key cleanup budgets, repeated upgrade and authored GC policy OK')
 
-    # Upgrade the last released sloped renderer even with no thin cap guard.
+    # Upgrade a sloped renderer even with no thin cap guard.
     # User-edited Lua outside the renderer, including mixed newlines, is opaque.
     for thin in (False, True):
         saved = "{[1]={35,35,-.5,.5,-.2,.2,-.2,.2}}" if thin else "{}"
@@ -134,3 +134,36 @@ with tempfile.TemporaryDirectory() as tmp:
         again=convert(changed,d/f"again-{thin}","--to","lncut","--ln-cut","60")
         assert read(again)["key-skin.lua"]==out
     print("2.1.10 sloped scroll, early hold, ink and idempotent upgrade OK")
+
+    # v2.1.13 used a fixed key-up window, even with a visible tail. Upgrade
+    # both the projected renderer and the standalone V extension, once only.
+    for form in ('lane', 'standalone', 'native', 'edited'):
+        behavior = old('9e6f9e6','NoteBehavior').replace('NOTE_BEHAVIOR',flags).replace('KEYCOUNT','4')
+        if form=='lane':
+            draw = old('9e6f9e6','LanePaths').replace('GEOMETRY_PATHS',paths).replace(
+                'SOURCE_PLANE','37').replace('SOURCE_WIDTH','960').replace('LN_CUT_PX','60')
+            body = draw+'\n'+behavior
+        elif form=='native':
+            body = behavior
+        else:
+            draw = old('9e6f9e6','LnCutStandalone').replace('LN_CUT_PX','60')
+            if form=='edited': draw = draw.replace('local shortHolds={}', 'local shortHolds={} -- authored')
+            body = '-- [KeyBridge-LnCut-Standalone-Begin]\ndo\n'+draw+'\nend\n-- [KeyBridge-LnCut-Standalone-End]'
+        src = d/(form+'.msp')
+        original = b'-- preserve\n' + (body+'\n').replace('\n','\r\n').encode()
+        with zipfile.ZipFile(src,'w') as z:
+            for n,b in assets.items(): z.writestr(n,original if n=='key-skin.lua' else b)
+        first=convert(src,d/(form+'-out'),'--to','lncut','--ln-cut','60')
+        code=read(first)['key-skin.lua']
+        if form=='edited':
+            assert code==original
+            continue
+        assert code.startswith(b'-- preserve\n')
+        assert code.count(b'-- Legacy input flags belong to each lane.')==1
+        assert b'e.deferred=true' in code and b'_kbOsuHoldInfo' not in code and b'vanished' not in code
+        if form=='lane':
+            assert paths.encode() in code and b'sourceHeight=960,720' in code
+        if xlua: helpers['run_lua'](xlua,code.decode('utf-8-sig'))
+        second=convert(first,d/(form+'-repeat'),'--to','lncut','--ln-cut','60')
+        assert read(second)['key-skin.lua']==code,form
+    print('2.1.13 release behavior, native and standalone upgrade, repeat conversion and custom script preservation OK')

@@ -226,7 +226,7 @@ namespace KeySkin
             if(BarBand.Count>0) scripts.Add(ReadScript("BarOrder.lua").Replace("BAR_MODULES",string.Join(",",BarBand)).Replace("BAND_ORDER",BarBandOrder.ToString()));
             if(ChordImages.Count>0) scripts.Add(ReadScript("ChordImages.lua").Replace("CHORD_IMAGES",string.Join(",",ChordImages)).Replace("KEYCOUNT",Keys.ToString()));
             // Classic skins also need the pool snapshot, with no MUI hit overrides.
-            if(NoteBehavior.Count>0 || CustomLanePaths!=null || NativeNotes && (TiledLanes.Count>0 || NativeStretch.Count>0))
+            if(NoteBehavior.Count>0 || CustomLanePaths!=null || NativeNotes)
                 scripts.Add(ReadScript("NoteBehavior.lua").Replace("NOTE_BEHAVIOR",string.Join(",",NoteBehavior)).Replace("KEYCOUNT",Keys.ToString()));
             if(TimingIndicators.Count>0) scripts.Add(ReadScript("HitTiming.lua").Replace("TIMING_INDICATORS",string.Join(",",TimingIndicators)));
             if(HitEffects.Count>0) scripts.Add(ReadScript("HitEffects.lua").Replace("HIT_EFFECTS",string.Join(",",HitEffects)));

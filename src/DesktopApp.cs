@@ -36,23 +36,19 @@ namespace KeySkin
                 var area = SystemParameters.WorkArea;
                 var window = new Window
                 {
-                    Content = studio.Root, Title = "KeySkinBridge v2.1.13   ·   Key 皮肤转换器",
+                    Content = studio.Root, Title = "KeySkinBridge v2.1.16   ·   Key 皮肤转换器",
                     Background = (Brush)app.Resources["Canvas"], WindowStartupLocation = WindowStartupLocation.CenterScreen,
                     Width = Math.Min(1220,area.Width), Height = Math.Min(776,area.Height),
                     MinWidth = Math.Min(900,area.Width), MinHeight = Math.Min(560,area.Height)
                 };
-                window.SourceInitialized += (s,e) =>
+                UseDarkTitleBar(window);
+                async void OnFirstFrame(object sender, EventArgs args)
                 {
-                    // Use the native title bar so Snap, system shortcuts and resize remain available.
-                    try
-                    {
-                        int dark = 1;
-                        DwmSetWindowAttribute(new WindowInteropHelper(window).Handle,20,ref dark,4);
-                    }
-                    catch (DllNotFoundException) { }
-                    catch (EntryPointNotFoundException) { }
-                };
-                window.Loaded += async (s,e) => { if (files.Length != 0) await studio.Add(files); };
+                    window.ContentRendered -= OnFirstFrame;
+                    SkinGuide.ShowOnce(window);
+                    if (files.Length != 0) await studio.Add(files);
+                }
+                window.ContentRendered += OnFirstFrame;
                 window.Closing += (s,e) => { if (studio.IsConverting) { e.Cancel = true; studio.Stop(true); } };
                 return app.Run(window);
             }
@@ -61,6 +57,21 @@ namespace KeySkin
                 EnvironmentCheck.HandleStartupFailure(ex,false);
                 return 1;
             }
+        }
+
+        internal static void UseDarkTitleBar(Window window)
+        {
+            window.SourceInitialized += (s,e) =>
+            {
+                // Use the native title bar so Snap, system shortcuts and resize remain available.
+                try
+                {
+                    int dark = 1;
+                    DwmSetWindowAttribute(new WindowInteropHelper(window).Handle,20,ref dark,4);
+                }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+            };
         }
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")]

@@ -146,6 +146,7 @@ namespace KeySkin
             Get<RadioButton>("LogTab").Checked += (s, e) => { if (!internalChange) Navigate(Page.Log); };
             Click("HelpButton", ToggleHelp);
             Click("GuideBack", ToggleHelp);
+            Click("ShowSkinGuide", () => SkinGuide.Show(Owner));
 
             // 右栏三标签切换
             Click("TabConvert", () => SwitchRightTab(RightTab.Convert));

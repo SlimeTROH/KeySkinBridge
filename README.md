@@ -2,13 +2,31 @@
 
 **[下载最新版 Windows 单文件 EXE](https://github.com/SlimeTROH/KeySkinBridge/releases/latest/download/MalodyKeyBridge.exe)** · [完整压缩包和更新说明](https://github.com/SlimeTROH/KeySkinBridge/releases/latest)
 
-> **Version**: `2.1.13`<br>
+> **Version**: `2.1.16`<br>
 > **Authors**: **SlimeTROH · Gemini · GPT**  
 > **Osu 模拟脚本提供**: **Anson_98**
 
-**KeySkinBridge** 是一款面向 Windows 的单文件、零外部依赖 **Key 模式皮肤双向转换与增强工具**，支持 **Malody 4.x (`.msz`) ↔ Malody V (`.msp`) ↔ osu!mania (`.osk`)** 互转，内置 **投机取巧（面尾缩短 / Percy LN + 判定区松手即消）**、**多比例静态预览与 HUD 拖拽布局**、**实时判定条（Hit Error Bar，支持 osu! 5 色与单开 Malody 3 色）**，以及为 Malody V 打造的 **实时 osu!mania Score v1 / v2 / lazer 判定模拟系统（OsuSim）**。
+**KeySkinBridge** 是一款面向 Windows 的单文件、零外部依赖 **Key 模式皮肤双向转换与增强工具**，支持 **Malody 4.x (`.msz`) ↔ Malody V (`.msp`) ↔ osu!mania (`.osk`)** 互转，内置 **投机取巧（面尾缩短 / Percy LN）**、**多比例静态预览与 HUD 拖拽布局**、**实时判定条（Hit Error Bar，支持 osu! 5 色与单开 Malody 3 色）**，以及为 Malody V 打造的 **实时 osu!mania Score v1 / v2 / lazer 判定模拟系统（OsuSim）**。
 
 ---
+
+## 2.1.16 Malody V 皮肤选项指南
+
+首次打开转换器时会弹出设置指南。之后可按 F1，点击「Malody V 皮肤选项」再次查看。已读状态按 Windows 用户保存在 `%LOCALAPPDATA%\KeySkinBridge\malody-v-guide.seen`，命令行不会弹窗或写入已读状态。
+
+1. 在 Malody V 中选好皮肤，打开一首键数对应的歌曲，开始游玩后点「暂停」。
+2. 在暂停菜单中打开「设置」，找到「皮肤变量」，调整当前皮肤提供的选项。
+3. **必须退出歌曲，回到选曲界面后重新进入，设置才会生效。** 只点「继续」不会应用新设置。
+
+## 2.1.15 图片格式兼容
+
+4.x 皮肤中的静态 WebP 图片即使取名为 .png，也能在预览和转换时按实际格式读取。导出到 V 时写入标准 PNG，保留原图透明度。遇到无法解码的图片，运行记录会指出对应文件。读取 WebP 需要 Windows 支持该格式，缺少解码器时可安装「WebP 图像扩展」。已经转换好的包不需要该扩展。
+
+## 2.1.14 提前松手后的长条显示
+
+在转换到 Malody V 的皮肤中，提前松手时，剩下的面身和面尾继续下落。开启「投机取巧」后，照常缩短面尾。显示修复保留原有判定、计分和重接规则。开启 Turbo 尾判后，如果游戏已经判了 Miss，画面上的剩余部分不会让这一判定失效。
+
+请用新版重新导出并导入皮肤。已有转换包可选 V 作为目标，启用面尾缩短并填回原值（未缩短时填 0）。手改过绘制脚本的皮肤建议从原皮重转。
 
 ## 2.1.13 长条显示修复
 
@@ -42,7 +60,7 @@ V 的缩放需要客户端开放 Unity 脚本接口。4.x 用脚本在常用屏�
 ### 1. 三端双向皮肤转换（3K–10K）
 - **Malody 4.x (`.msz`) ↔ Malody V (`.msp`)**
   - 支持 2D / 3D / 斜轨 / 扇形 / 多方向触区 / 混合触区 / 补间动画 / 图集 / 九宫格切边与音效双向转换。
-  - 修复 4.x → V 平铺面条按住静止、提前松手残余下落问题；支持可选 **V 原生音符模式**（`--native-notes`）。
+  - 支持 4.x 平铺面身随滚动移动，也可选择 **V 原生音符模式**（`--native-notes`）。
   - V → 4.x 自动补偿 4.3.7 拉伸面身 Alpha 二次预乘变暗（$\sqrt{\alpha}$ 补偿）。
 - **osu!mania (`.osk` / `skin.ini`) → Malody 4.x & Malody V**
   - 完整对齐 `ppy/osu` Legacy Mania 坐标系（`480p / 768p / @2x`）、`HitPosition` 底对齐、`-0` 动画优先、`KeysUnderNotes`、`UpsideDown`、`NoteBodyStyle` 与位图计分/血条/打击音效。
@@ -55,7 +73,7 @@ V 的缩放需要客户端开放 Unity 脚本接口。4.x 用脚本在常用屏�
 - 默认推荐 **`60 px`**（可调 `0–300 px`，基于 720p 基准），未开启覆盖时自动保留原皮自带缩短量，开启时以设定值替换原缩短量，重复调整不叠加。在 V 中，长条足够长时按设定缩短。缩短量大于零时，按同轨普通音符的可见厚度保留面身和面尾，原条更短时只向面尾方向补足显示长度。面头够厚时仍可缩到仅剩面头。此项只改变显示，按下和松开的判定时间不变。
 - 支持 **同版本投机取巧模式**（`--to lncut`，不转游戏版本，生成新副本）：
   - **osu!mania → osu!mania**：无损平移或生成 Percy LN，不破坏原皮其余素材。
-  - **Malody V → Malody V**：非侵入式 `LnCutStandalone.lua` + Protobuf 原地修补，零破坏原判定与滚速；开启面尾缩短后，在面尾判定区内提前松手会立即隐藏残留面尾，远离判定区中途松手则保持下落并兼容 Osu 尾判中途重接。
+  - **Malody V → Malody V**：同版本调整保留原素材、判定和滚速。启用面尾缩短时，提前松手不会额外隐藏整根长条。
 
 ### 3. 队列和布局编辑
 - 双击所选项可切换预览键数、拖动计分组件和设置面尾缩短。预览使用所选比例和音符首帧，不执行游戏脚本。
@@ -148,6 +166,9 @@ KeySkinBridge/
 
 ## 技术文档与发布记录
 
+- [2.1.16 Malody V 皮肤选项指南](docs/release-2.1.16.md)
+- [2.1.15 图片格式兼容](docs/release-2.1.15.md)
+- [2.1.14 提前松手后的长条显示](docs/release-2.1.14.md)
 - [2.1.13 长条显示修复](docs/release-2.1.13.md)
 - [2.1.12 队列显示修复](docs/release-2.1.12.md)
 - [2.1.11 自定义上隐遮挡](docs/release-2.1.11.md)

@@ -11,11 +11,11 @@ do
     local sourceWidth,sourceHeight=SOURCE_WIDTH,720
     local lnCutPx=LN_CUT_PX
     local shortHolds={}
-    local prevInit,prevInput,prevUpdate,prevFinish=Init,OnInput,Update,OnFinish
+    local prevInit,prevUpdate,prevFinish=Init,Update,OnFinish
     local root,camera,widget,spriteType,rectType,simple,v2,v3,quat,items,ready
     local listener
     local x0,y0,unitsX,unitsY
-    local layer,viewType,flags,fields,holdSpeed,holdRel
+    local layer,viewType,flags,fields
     local rayBase,rayFar,zero,tmpV2,tmpV3,world,viewMatrix,projectionMatrix
     local lastWidth,lastHeight,viewport,camTick,camWarmup
     local poolRevision,poolSize,layoutRevision,pixelScale
@@ -118,22 +118,6 @@ do
         fields={}
         items={}
         poolRevision,poolSize,layoutRevision=nil,0,0
-        holdRel={pending={},dirty=false,lanes={}}
-        for lane=1,#paths do holdRel.lanes[lane]={} end
-        holdSpeed=1.0
-        pcall(function()
-            local oks,sp=pcall(function() return Game:PlayMeta('speed') end)
-            if oks and type(sp)=='number' and sp>0.1 and sp<=4.0 then
-                holdSpeed=math.floor(sp*10000+0.5)/10000
-            else
-                local okm,mb=pcall(function() return Game:PlayMeta('mod') end)
-                if okm and mb then
-                    if (mb & 32)~=0 then holdSpeed=1.5
-                    elseif (mb & 16)~=0 then holdSpeed=1.2
-                    elseif (mb & 256)~=0 then holdSpeed=0.8 end
-                end
-            end
-        end)
         return camera~=nil and widget~=nil
     end
     local function surface(note,name)
@@ -406,37 +390,6 @@ do
             part.rect.anchoredPosition=tmpV2
         end
     end
-    local function forgetHold(item)
-        if item.holdTimingReady then
-            holdRel.lanes[item.holdLane][item]=nil
-            item.holdTimingReady=false
-        end
-        item.wasHeld,item.everHeld,item.vanished=false,false,false
-    end
-    local function holdTimes(carrier)
-        local start=carrier.ikf
-        if type(start)=='number' then return start,carrier.ikk end
-        local nd=carrier.syd
-        return nd and nd.start and nd.start.Offset,nd and nd['end'] and nd['end'].Offset
-    end
-    local function initLaneHoldTiming(item,lane,carrier)
-        if lnCutPx<=0.5 or item.holdTimingReady then return end
-        item.holdTimingReady=true
-        item.holdLane=lane
-        item.holdStartMs,item.holdEndMs=0,0
-        if not carrier then
-            if not item.view then return end
-            local ok,current=pcall(field,item.view,'szu')
-            if not ok or not current then return end
-            carrier=current
-        end
-        local ok,first,last=pcall(holdTimes,carrier)
-        if ok and type(first)=='number' and type(last)=='number' and last>first then
-            item.holdStartMs,item.holdEndMs=first,last
-            holdRel.lanes[lane][item]=true
-        end
-    end
-
     local function drawNote(item,path,travel,lane,near,far,stable,pos,base,scale)
         local note=item.note
         local t,ft=times(item,near,far,travel,base,scale)
@@ -455,10 +408,9 @@ do
         item.isHold=hold
         local head=sourceCap(path,t,hold and path[11] or nil,item.first)
         local hasTail=body and enabled~=false or hold
-        if hasTail and lnCutPx>0.5 and not item.holdTimingReady then initLaneHoldTiming(item,lane) end
-        local vanished=hasTail and lnCutPx>0.5 and item.vanished==true or false
-        local visFt,cutHidden=ft,vanished
-        if hasTail and (not vanished) and lnCutPx>0 and path.len and path.len>1 then
+        -- The cut moves the tail only. A key-up does not hide the carrier.
+        local visFt,cutHidden=ft,false
+        if hasTail and lnCutPx>0 and path.len and path.len>1 then
             visFt=ft-lnCutPx/path.len
             local keep=path.guard and minimumSpan(path,t) or 0
             if keep>0 then
@@ -506,7 +458,7 @@ do
                 end
             end
         end
-        local visible=(not vanished) and (t<=1)
+        local visible=t<=1
         local managedBody=enabled and projectBody and projectBody[lane]
         item.visible,item.lane,item.bodyEnabled=visible,lane,enabled
         if hasTail or plane then item.geometry=true end
@@ -562,7 +514,6 @@ do
         if item.scale and not item.note:Equals(nil) then unpark(item) end
         item.data,item.geometry,item.start,item.finish,item.hs=nil,nil,nil,nil,nil
         item.scroll,item.clock,item.rawHead,item.rawTail=nil,nil,nil,nil
-        forgetHold(item)
     end
     local function resetPool()
         for _,item in pairs(items or {}) do retire(item) end
@@ -583,7 +534,7 @@ do
         if not p then retire(item);return end
         item.hold=entry and entry.hold
         if not same then
-            if item.data or item.scale or item.holdTimingReady and item.holdLane~=lane then retire(item) end
+            if item.data or item.scale then retire(item) end
             item.data,item.start,item.finish,item.hs=entry and entry.note,nil,nil,nil
             item.bodyActive,item.ownerPivot,item.bodyAngle=nil,nil,nil
             item.scroll,item.clock=nil,nil
@@ -599,7 +550,6 @@ do
                     local gef=carrier.gef or field(carrier,'gef')
                     item.finish=gef and gef.displayY or item.start
                     bindScroll(item,carrier,gea,gef)
-                    if lnCutPx>0.5 then initLaneHoldTiming(item,lane,carrier) end
                 else
                     item.finish=item.start
                     bindScroll(item,carrier,gea,nil)
@@ -615,7 +565,7 @@ do
         end
         local future=item.rawHead and item.rawHead>1.002 and item.rawTail>1.002
         local past=item.rawTail and item.rawTail<-.85 and item.rawHead<-.85
-        if future or past or (item.data and item.vanished) then
+        if future or past then
             if not item.scale then item.scale=note.localScale;note.localScale=zero end
             return
         end
@@ -734,9 +684,9 @@ do
                 -- A parked note cannot change identity without a snapshot
                 -- revision. Test its progress in Lua before touching Unity.
                 if not (item and item.scale and item.data and
-                    (item.vanished or not item.scroll and base and item.start and item.hs>0 and
+                    not item.scroll and base and item.start and item.hs>0 and
                     ((base+scale*item.start)*item.hs>1.002 or
-                     (base+scale*item.finish)*item.hs<-.85))) then
+                     (base+scale*item.finish)*item.hs<-.85)) then
                     local entry=active[i]
                     visit(i,entry.tr,entry,travel,base,scale)
                 end
@@ -748,7 +698,7 @@ do
             local note=entry and entry.tr or root:GetChild(i)
             if entry and entry.active or not entry and note.gameObject.activeInHierarchy then
                 visit(i,note,entry,travel,base,scale)
-            elseif items[i] and (items[i].data or items[i].scale or items[i].holdTimingReady) then
+            elseif items[i] and (items[i].data or items[i].scale) then
                 retire(items[i])
             end
         end
@@ -795,56 +745,13 @@ do
         end)
         if not registered then Game:Log('KeyBridge camera hook: '..tostring(err)) end
     end
-    function OnInput(...)
-        if prevInput then prevInput(...) end
-        if (not ready) or lnCutPx<=0.5 or not items then return end
-        local ev=Game:InputEvent()
-        if not ev then return end
-        local typ,col=ev:Type(),ev:HitX()
-        if not col or not holdRel.lanes[col] then return end
-        if typ==1 then
-            local nowMs=Game:Time()
-            -- One key-down cannot own every upcoming LN on this lane.
-            local candidate
-            for item in pairs(holdRel.lanes[col]) do
-                if not item.vanished and nowMs>=item.holdStartMs-200 and nowMs<=item.holdEndMs
-                    and (not candidate or item.holdStartMs<candidate.holdStartMs) then
-                    candidate=item
-                end
-            end
-            if candidate then candidate.wasHeld,candidate.everHeld=true,true end
-        elseif typ==3 and holdRel then
-            holdRel.pending[col]=Game:Time()
-            holdRel.dirty=true
-        end
-    end
     function Update()
         if prevUpdate then prevUpdate() end
-        if holdRel and holdRel.dirty then
-            holdRel.dirty=false
-            local fn=_kbOsuHoldInfo
-            for col,relMs in pairs(holdRel.pending) do
-                holdRel.pending[col]=nil
-                if items then
-                    for item in pairs(holdRel.lanes[col]) do
-                        if (not item.vanished) and (item.wasHeld or (item.everHeld and fn)) then
-                            local dismiss=fn and fn(col,item.holdStartMs,item.holdEndMs,relMs,false)
-                            if dismiss==nil then dismiss=(item.holdEndMs-relMs)<=240*holdSpeed end
-                            -- Never remove an approaching head on an early key-up.
-                            -- The native view still owns its end event.
-                            if dismiss and relMs>=item.holdStartMs then item.vanished=true end
-                            item.wasHeld=false
-                        end
-                    end
-                end
-            end
-        end
         if not listener then draw() end
     end
     local prevRetry=OnRetry
     function OnRetry(...)
         resetPool()
-        if holdRel then holdRel.pending,holdRel.dirty={},false end
         if prevRetry then return prevRetry(...) end
     end
     function OnFinish(...)

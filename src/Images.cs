@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using System.Windows.Media.Imaging;
 
 namespace KeySkin
 {
@@ -147,17 +148,68 @@ namespace KeySkin
         }
         static bool IsPng(byte[] b) => b.Length>=24 && b[0]==137 && b[1]==80 && b[2]==78 && b[3]==71;
         static int BigInt(byte[] b,int p) => b[p]<<24|b[p+1]<<16|b[p+2]<<8|b[p+3];
+        // A 4.x texture can use a .png alias even when its payload is WebP.
+        // Route by signature before GDI+ sees it, including plist sheets and frames.
+        static bool IsWebP(byte[] b) => b.Length>=12 &&
+            b[0]=='R' && b[1]=='I' && b[2]=='F' && b[3]=='F' &&
+            b[8]=='W' && b[9]=='E' && b[10]=='B' && b[11]=='P';
+
         internal static Bitmap Decode(byte[] bytes,string name)
         {
             if(IsPng(bytes)) CheckSize(BigInt(bytes,16),BigInt(bytes,20),name);
-            using(var input=new MemoryStream(bytes))
-            using(var bitmap=new Bitmap(input))
+            bool webp=IsWebP(bytes);
+            if(webp && (bytes.Length<20 || BitConverter.ToUInt32(bytes,4)>bytes.Length-8))
+                throw new InvalidDataException("WebP 图片数据不完整 "+name);
+            try
             {
-                CheckSize(bitmap.Width,bitmap.Height,name);
-                // Detach the pixels before the decoder's backing stream closes.
-                // GDI+ Clone can retain a lazy decoder for some PNGs.
-                return ReadRegion(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+                using(var input=new MemoryStream(bytes,false))
+                {
+                    if(webp) return DecodeWebP(input,name);
+                    using(var bitmap=new Bitmap(input))
+                    {
+                        CheckSize(bitmap.Width,bitmap.Height,name);
+                        // GDI+ Clone can retain a lazy decoder after the stream closes.
+                        return ReadRegion(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+                    }
+                }
             }
+            catch(Exception ex) when(ex is ArgumentException || ex is ExternalException ||
+                ex is NotSupportedException || ex is FormatException || ex is InvalidOperationException ||
+                ex is IOException)
+            {
+                string hint=webp ? "（WebP）。请检查图片是否完整，或安装 Windows 的 WebP 图像扩展。" :
+                    "。请检查图片内容是否完整、格式是否受支持。";
+                throw new InvalidDataException("无法解码图片 "+name+hint,ex);
+            }
+        }
+
+        static Bitmap DecodeWebP(Stream input,string name)
+        {
+            // Delay pixel allocation until dimensions pass the same limits as PNG.
+            var decoder=BitmapDecoder.Create(input,
+                BitmapCreateOptions.DelayCreation | BitmapCreateOptions.PreservePixelFormat |
+                BitmapCreateOptions.IgnoreColorProfile,BitmapCacheOption.None);
+            if(decoder.Frames.Count==0) throw new InvalidDataException("WebP 图片没有可用画面 "+name);
+            var frame=decoder.Frames[0];
+            int w=frame.PixelWidth,h=frame.PixelHeight;
+            CheckSize(w,h,name);
+            // GDI+ Format32bppArgb stores straight BGRA in memory. Premultiplying
+            // here would darken translucent edges when the skin is rendered.
+            BitmapSource pixels=frame;
+            var format=System.Windows.Media.PixelFormats.Bgra32;
+            if(frame.Format!=format) pixels=new FormatConvertedBitmap(frame,format,null,0);
+            var result=new Bitmap(w,h,PixelFormat.Format32bppArgb);
+            try
+            {
+                var target=result.LockBits(new Rectangle(0,0,w,h),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
+                try
+                {
+                    pixels.CopyPixels(System.Windows.Int32Rect.Empty,target.Scan0,checked(target.Stride*h),target.Stride);
+                }
+                finally { result.UnlockBits(target); }
+                return result;
+            }
+            catch { result.Dispose();throw; }
         }
         internal static byte[] Encode(Bitmap bmp)
         {

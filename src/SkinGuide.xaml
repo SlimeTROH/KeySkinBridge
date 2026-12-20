@@ -1,0 +1,87 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      TextElement.FontFamily="Segoe UI, Microsoft YaHei UI" TextElement.FontSize="14"
+      TextElement.Foreground="{StaticResource Ink}" Background="{StaticResource Panel}"
+      TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
+    <Grid.Resources>
+        <Style x:Key="StepNumber" TargetType="Border">
+            <Setter Property="CornerRadius" Value="15"/>
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+            <Setter Property="Background" Value="#203B3E"/>
+            <Setter Property="TextElement.Foreground" Value="{StaticResource Mint}"/>
+            <Setter Property="TextElement.FontWeight" Value="DemiBold"/>
+        </Style>
+        <Style x:Key="StepTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontWeight" Value="DemiBold"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2,0,5"/>
+        </Style>
+        <Style x:Key="Body" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#BCC5D9"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="22"/>
+        </Style>
+    </Grid.Resources>
+    <Grid.RowDefinitions>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <ScrollViewer x:Name="Steps" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                  Focusable="False" Padding="26,22,26,22">
+        <StackPanel>
+            <DockPanel Margin="0,0,0,22">
+                <Border DockPanel.Dock="Right" Background="#1B3537" Width="44" Height="44" CornerRadius="12" VerticalAlignment="Center">
+                    <Path Data="{StaticResource Tune}" Stroke="{StaticResource Mint}" StrokeThickness="2"
+                          Width="24" Height="22" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Border>
+                <StackPanel>
+                    <TextBlock Text="MALODY V" Foreground="{StaticResource Mint}" FontSize="12" FontWeight="Bold"/>
+                    <TextBlock Text="如何调整皮肤选项？" FontWeight="DemiBold" FontSize="23" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DockPanel>
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Border Background="#334855" Width="2" HorizontalAlignment="Left" Margin="14,32,0,2"/>
+                <Border Style="{StaticResource StepNumber}" HorizontalAlignment="Left">
+                    <TextBlock Text="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel Grid.Column="1" Margin="0,0,0,18">
+                    <TextBlock Style="{StaticResource StepTitle}" Text="进入歌曲后点「暂停」"/>
+                    <TextBlock Style="{StaticResource Body}" Text="在 Malody V 选好皮肤，打开一首键数相同的歌曲。进入游玩画面后再暂停。"/>
+                </StackPanel>
+                <Border Grid.Row="1" Style="{StaticResource StepNumber}" HorizontalAlignment="Left">
+                    <TextBlock Text="2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel Grid.Row="1" Grid.Column="1">
+                    <TextBlock Style="{StaticResource StepTitle}" Text="打开「设置」里的「皮肤变量」"/>
+                    <TextBlock Style="{StaticResource Body}" Text="在暂停菜单里打开设置，可以开关实时判定条、调整计分方式等。具体选项取决于当前皮肤。"/>
+                </StackPanel>
+            </Grid>
+            <Border Background="#302721" BorderBrush="#584133" BorderThickness="1" CornerRadius="10"
+                    Padding="13,12" Margin="0,20,0,0">
+                <DockPanel>
+                    <Border DockPanel.Dock="Left" Style="{StaticResource StepNumber}" Margin="0,0,12,0"
+                            Background="#4B382A" TextElement.Foreground="{StaticResource Warn}">
+                        <TextBlock Text="3" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource StepTitle}" Foreground="{StaticResource Warn}" Text="必须退出歌曲，重新进入才会生效"/>
+                        <TextBlock Style="{StaticResource Body}" Foreground="#F2D6BE" Text="改好后点「退出」，回到选曲界面再进歌。&#x0a;只点「继续」不会应用新设置。"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Row="1" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+            Background="#131620" Padding="26,14">
+        <DockPanel>
+            <Button x:Name="Done" DockPanel.Dock="Right" Style="{StaticResource Action}" MinHeight="38"
+                    IsDefault="True" Tag="{StaticResource Apply}" Content="知道了" MinWidth="106" Margin="12,0,0,0"/>
+            <TextBlock Style="{StaticResource Hint}" Text="按 F1 可再次查看指南"/>
+        </DockPanel>
+    </Border>
+</Grid>
