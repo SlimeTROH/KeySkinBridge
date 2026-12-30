@@ -180,7 +180,8 @@ KeySkinBridge/
 
 - [2.1.0 桌面重构与审查记录](docs/release-2.1.0.md)
 
-- [OsuSim 四模式判定逻辑与边界案例规格书](docs/osusim-judgement-spec.md)
+- [OsuSim 实机回放核验与已知偏差](docs/osusim-replay-validation.md)
+- [OsuSim 历史判定规格与边界案例（2.1.2）](docs/osusim-judgement-spec.md)
 - [2.0.0 发布说明](docs/release-2.0.0.md) · [1.5.2](docs/release-1.5.2.md) · [1.5.1](docs/release-1.5.1.md) · [1.5.0](docs/release-1.5.0.md) · [1.4.0](docs/release-1.4.0.md)
 - [兼容性验收](docs/compatibility-audit.md)
 - [旧版脚本加载与坐标](docs/legacy-reader.md)

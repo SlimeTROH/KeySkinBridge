@@ -44,7 +44,7 @@ local function installKeyBridgeOsuSim()
         -- Add 1e-6 before floor to eliminate float32/double artifacts (e.g. 100 * 1.15 = 114.99999999999999).
         local s = spd or 1.0
         local pf_raw = is_v2 and ((od <= 5) and (22.4 - 0.6 * od) or (24.9 - 1.1 * od)) or 16
-        return {
+        local w = {
             perfect = floor(pf_raw         * s + 1e-6) + 0.5,
             great   = floor((64  - 3 * od) * s + 1e-6) + 0.5,
             good    = floor((97  - 3 * od) * s + 1e-6) + 0.5,
@@ -52,6 +52,17 @@ local function installKeyBridgeOsuSim()
             meh     = floor((151 - 3 * od) * s + 1e-6) + 0.5,
             miss    = floor((188 - 3 * od) * s + 1e-6) + 0.5,
         }
+        -- Stable scales integer windows. Lazer compares a continuous offset
+        -- against the half-ms windows above. Keep the two paths separate.
+        local p,g = floor(w.perfect),floor(w.great)
+        w.v1p, w.v1g = floor(p*12/10), floor(g*11/10)
+        w.v1sumP, w.v1sumG = floor(p*24/10), floor(g*22/10)
+        w.v1sumD, w.v1sumO = 2*floor(w.good), 2*floor(w.ok)
+        w.stableTail = {
+            perfect=p*1.5, great=g*1.5, good=floor(w.good)*1.5,
+            ok=floor(w.ok)*1.5, meh=floor(w.meh)*1.5, miss=floor(w.miss)*1.5
+        }
+        return w
     end
 
     local function build_malody_windows(lvl, spd)
@@ -291,7 +302,8 @@ local function installKeyBridgeOsuSim()
     local combo_anim_active = false
     local combo_last_sc = -1
     local rel_tmp = {}
-    local v1tk = { nxt = {}, seg = {}, broke = {}, held = 0, nextDue = math.huge }
+    -- broke stores the last early release time in song ms. Lua treats 0 as true.
+    local v1tk = { nxt = {}, seg = {}, broke = {}, retaken = {}, held = 0, nextDue = math.huge }
     local mob = {
         judgeMode = false, jMods = {}, nativeNames = { "judge-1" }, animated = {},
         jY = 0, curJr = nil, lsc = -1, ldy = -999, lal = -1,
@@ -330,7 +342,7 @@ local function installKeyBridgeOsuSim()
     local phys_down = {}          -- [col] -> bool
     local active_holds = {}       -- [col] -> { [idx] = true }
     local obj_head_jr = {}        -- [idx] -> 1..6 or nil
-    local obj_head_off = {}       -- [idx] -> real-ms offset
+    local obj_head_off = {}       -- [idx] -> signed song-ms offset
     local obj_head_seq = {}       -- [idx] -> press sequence id
     local obj_finished = {}       -- [idx] -> bool
     local obj_active_seq = {}     -- [idx] -> current press sequence id or nil
@@ -1340,67 +1352,60 @@ local function installKeyBridgeOsuSim()
         setup_hit_bar()
     end
 
-    -- Pure offset judgement (positive offset = early, in song ms)
-    -- Official ppy/osu ManiaHitWindows.cs & DrawableHoldNoteTail.cs:
-    -- W[tier] = floor(raw * speed_factor) + 0.5 (song ms); tail lenience divides offset by 1.5 (== W * 1.5).
+    -- Positive means early. This path also serves OnHit fallback, but only
+    -- the input engine has the key history needed to decide a regrip.
     local function judge_offset_independent(offset, is_hold_head, is_v2, scale)
-        local s = scale or 1.0
-        local a = abs(offset)
-        if a > W.miss * s then return nil end
-        local pf = W.perfect * s * ((not is_v2 and is_hold_head) and 1.2 or 1.0)
-        local gr = W.great * s   * ((not is_v2 and is_hold_head) and 1.1 or 1.0)
-        if a <= pf then return 1 end
-        if a <= gr then return 2 end
-        if a <= W.good * s then return 3 end
-        if a <= W.ok * s then return 4 end
-        if offset > 0 then
-            if a <= W.meh * s then return 5 end
+        local a, mul = abs(offset), scale or 1
+        local w = W
+        if has_tail_judge and is_v2 and not is_lazer and mul == 1.5 then
+            w, mul = W.stableTail, 1
+            if offset > floor(W.meh) and offset <= w.meh then return 5 end
+        end
+        if a > w.miss * mul then return nil end
+        local pf, gr = w.perfect, w.great
+        if not is_v2 and is_hold_head then
+            if has_tail_judge then pf, gr = W.v1p, W.v1g
+            else pf, gr = pf*1.2, gr*1.1 end
+        end
+        if a <= pf * mul then return 1 end
+        if a <= gr * mul then return 2 end
+        if a <= w.good * mul then return 3 end
+        if a <= w.ok * mul then return 4 end
+        if offset > 0 or (is_lazer and has_tail_judge) then
+            if a <= w.meh * mul then return 5 end
             return 6
         end
-        return nil -- late beyond OK already expired via deadline (late MEH impossible)
-    end
-
-    local function judge_from_hit_event(hit_res, offset, note_type, is_v2, scale)
-        local s = scale or 1.0
-        local a = abs(offset)
-        local P, G, D, O, M, X = W.perfect * s, W.great * s, W.good * s, W.ok * s, W.meh * s, W.miss * s
-        if hit_res >= 1 and hit_res <= 3 then
-            if a <= P then return 1 end
-            if a <= P * 1.2 and (not is_v2) and note_type == 2 then return 1 end
-            if a <= G then return 2 end
-            if a <= G * 1.1 and (not is_v2) and note_type == 2 then return 2 end
-            if a <= D then return 3 end
-            if a <= O then return 4 end
-            if a <= M and offset > 0 then return 5 end
-            if a <= X and (not is_v2) and note_type == 2 then return 5 end
-            return 6
-        end
-        if hit_res == 4 and offset > 0 then
-            if a <= G then return 2 end
-            if a <= G * 1.1 and (not is_v2) and note_type == 2 then return 2 end
-            if a <= D then return 3 end
-            if a <= O then return 4 end
-            if a <= M then return 5 end
-            if a <= X and (not is_v2) and note_type == 2 then return 5 end
-            return 6
-        end
-        if hit_res == 4 and offset < 0 then return 6 end
         return nil
     end
 
+    local function judge_from_hit_event(hit_res, offset, note_type, is_v2, scale)
+        if hit_res < 1 or hit_res > 4 then return nil end
+        if has_tail_judge and not is_lazer and (scale or 1) == 1 and -offset > W.ok - 1
+            and (is_v2 or note_type == 1) then return 6 end
+        if hit_res == 4 and offset == 0 then return nil end
+        local head = note_type == 2 and not is_v2
+        local jr = judge_offset_independent(offset, head, is_v2, scale) or 6
+        if hit_res == 4 then
+            if offset < 0 and not (is_lazer and has_tail_judge) then return 6 end
+            if offset > 0 and jr == 1 then jr = 2 end
+        end
+        if head and jr == 6 and abs(offset) <= W.miss then return 5 end
+        return jr
+    end
+
     local function judge_v1_ln(head_off, tail_off, is_pressed)
-        -- Official osu!wiki (HitCircleManiaLong.cs#L235-L296) with lazer song-time windows:
-        -- combined = |head_err_song| + |tail_err_song|
-        local a_head = abs(head_off)
-        local a_tail = abs(tail_off)
+        local h = abs(head_off)
+        local sum = h + abs(tail_off)
         if tail_off > W.meh then return 6 end
-        local comb = a_head + a_tail
-        if a_head <= W.perfect * 1.2 and comb <= W.perfect * 2.4 then return 1 end
-        if a_head <= W.great * 1.1   and comb <= W.great * 2.2   then return 2 end
-        if a_head <= W.good          and comb <= W.good * 2      then return 3 end
-        if a_head <= W.ok            and comb <= W.ok * 2        then return 4 end
-        if not is_pressed then return 6 end
-        return 5
+        if not has_tail_judge then
+            -- This call follows a successful head and supplies zero tail error.
+            return judge_offset_independent(head_off, true, false, 1) or 6
+        end
+        if h <= W.v1p and sum <= W.v1sumP then return 1 end
+        if h <= W.v1g and sum <= W.v1sumG then return 2 end
+        if h <= floor(W.good) and sum <= W.v1sumD then return 3 end
+        if h <= floor(W.ok) and sum <= W.v1sumO then return 4 end
+        return is_pressed and 5 or 6
     end
 
     local function calc_combo_coeff(combo, jr)
@@ -1569,43 +1574,31 @@ local function installKeyBridgeOsuSim()
         end
 
         if is_score_v2 then
-            -- Score v2 / Lazer + Tail judge ON: judge tail at 1.5x window.
-            -- Late MEH / holding past end+1.5*OK -> MISS (release_off_real == nil).
-            -- osu!lazer (DrawableHoldNoteTail.cs:65): !Head.IsHit || Body.HasHoldBreak caps tail to MEH (5).
-            -- osu!stable Score v2: ONLY a mid-body release (Hold Break) caps tail to MEH (5);
-            -- missing/early-missing head then holding cleanly to tail still earns up to MAX (1)!
             local tjr = 6
             if not forced_miss and release_off_real ~= nil then
                 tjr = judge_offset_independent(release_off_real, false, true, 1.5) or 6
-                local cap_meh
-                if is_lazer then
-                    cap_meh = (obj_head_jr[idx] == 6) or v1tk.broke[idx] or (not contact) or (contact ~= obj_head_seq[idx])
-                else
-                    cap_meh = (v1tk.broke[idx] == true)
-                end
-                if cap_meh and tjr < 5 then
+                -- A break already reset combo on release. Reconnecting and
+                -- capping an otherwise good tail must not erase later hits.
+                if tjr < 5 and (v1tk.broke[idx] or (is_lazer and obj_head_jr[idx] == 6)) then
                     tjr = 5
+                elseif tjr == 5 and not is_lazer then
+                    tail_early_bad = true
                 end
-                if tjr == 5 and (not is_lazer) then tail_early_bad = true end
                 if tjr <= 5 then push_hit_bar(release_off_real / 1.5, tjr) end
             end
             apply_grade(tjr, false)
         else
-            -- Score v1 + Tail judge ON: official osu!wiki (HitCircleManiaLong.cs#L235-L296)
-            -- combined head+tail error; holding continuously past end+OK evaluates with tail_err = W.ok+1
-            -- (e.g. accurate head + overhold -> GOOD/OK, poor head -> MEH); regrip or missed head yields MEH (5).
             local fjr
-            if forced_miss then
+            if forced_miss or not contact then
                 fjr = 6
+            elseif obj_head_jr[idx] == 6 or contact ~= obj_head_seq[idx] then
+                fjr = 5
             else
-                if not contact then
-                    fjr = 6
-                elseif obj_head_jr[idx] == 6 or contact ~= obj_head_seq[idx] then
-                    fjr = 5
-                else
-                    local eff_tail_off = (release_off_real ~= nil) and release_off_real or W_OKP
-                    fjr = judge_v1_ln(obj_head_off[idx] or 0, eff_tail_off, true)
-                end
+                -- No physical release: use the overhold penalty only for the
+                -- combined judgement, never for the timing bar.
+                local tail = release_off_real or -floor(W.meh)
+                fjr = judge_v1_ln(obj_head_off[idx] or 0, tail, true)
+                if v1tk.retaken[idx] then fjr = max(3, fjr) end
             end
             -- A real release after a regrip also has timing information.
             if release_off_real ~= nil and fjr <= 5 then push_hit_bar(release_off_real, fjr) end
@@ -1714,8 +1707,10 @@ local function installKeyBridgeOsuSim()
         local seq = press_seq
         local lane = lanes_idx[col]
         if not lane then return end
-        -- Official ppy/osu OrderedHitPolicy.cs:34-38: once now_ms >= next.StartTime, earlier note is no longer hittable!
-        local start_pos = max(1, bisect_right(lanes_st[col], now_ms) - 1)
+        -- Stable V1 can still consume the preceding late note even when
+        -- the next head is on screen. V2/lazer use a start-time gate.
+        local legacy = has_tail_judge and not is_score_v2
+        local start_pos = legacy and first_unfinished[col] or max(1, bisect_right(lanes_st[col], now_ms) - 1)
         local nlen = #lane
         for pos = start_pos, nlen do
             local idx = lane[pos]
@@ -1723,10 +1718,13 @@ local function installKeyBridgeOsuSim()
                 local n = chart_notes[idx]
                 local off_song = n.st - now_ms
                 if off_song > W.miss then break end
+                if legacy and pos > 1 and now_ms < lanes_st[col][pos - 1] then break end
                 if n.hold then
-                    -- Official ppy/osu DrawableHoldNote.cs:319-323:
-                    -- A hold cannot be started/regripped inside the 1.5x tail late-lenience zone (now_ms > n.en + W.ok).
-                    if now_ms > n.en + W.ok then
+                    -- Re-grab uses the *unscaled* window even for lazer.
+                    local grab = (is_lazer and has_tail_judge) and W.meh or W.ok
+                    if now_ms > n.en + grab then goto continue_press end
+                    if legacy and v1tk.broke[idx] and now_ms >= n.en - floor(W.meh)
+                        and (now_ms <= n.st + W.ok or not obj_head_seq[idx] or v1tk.broke[idx] <= n.st + W.ok) then
                         goto continue_press
                     end
                     if not active_holds[col] then active_holds[col] = {} end
@@ -1742,7 +1740,16 @@ local function installKeyBridgeOsuSim()
                         v1tk.seg[idx] = 0
                     end
                     if obj_head_jr[idx] ~= nil then
-                        -- Regrip on already-judged hold may propagate to later head
+                        if legacy and v1tk.broke[idx] and now_ms < n.st + W.ok then
+                            -- A repeat in the head window replaces the offset,
+                            -- but does not award a second judgement.
+                            obj_head_off[idx] = off_song
+                            obj_head_jr[idx] = judge_offset_independent(off_song, true, false, 1) or 6
+                            obj_head_seq[idx] = seq
+                            v1tk.retaken[idx] = true
+                            break
+                        end
+                        -- A body re-grab can also be an input for the next head.
                         goto continue_press
                     end
                 end
@@ -1769,8 +1776,18 @@ local function installKeyBridgeOsuSim()
             ind_close_span(idx, now_ms)
             local tail = chart_notes[idx].en
             local rel_off = tail - now_ms
-            local early_lim = is_score_v2 and (W.miss * 1.5) or W.meh
-            local late_lim  = is_score_v2 and (W.ok * 1.5)   or W.ok
+            local early_lim, late_lim = W.meh, W.ok
+            if is_score_v2 then
+                if not has_tail_judge then
+                    early_lim, late_lim = W.miss * 1.5, W.ok * 1.5
+                elseif is_lazer then
+                    early_lim, late_lim = W.miss * 1.5, W.meh * 1.5
+                else
+                    early_lim, late_lim = W.stableTail.meh, W.stableTail.ok
+                end
+            elseif has_tail_judge then
+                late_lim = W.ok - 1
+            end
             if rel_off <= early_lim and (-rel_off) <= late_lim then
                 if (not has_tail_judge) and is_score_v2 and rel_off > W.meh * 1.5 then
                     -- Non-tail-judge v2/lazer: released in (1.5*W.meh, 1.5*W.miss] early-MISS window -> lock tail MISS
@@ -1780,8 +1797,9 @@ local function installKeyBridgeOsuSim()
                 end
             elseif rel_off > early_lim then
                 -- Official osu!mania: releasing far mid-body breaks combo immediately (still regrippable before tail)
-                v1tk.broke[idx] = true
-                set_osu_combo(0)
+                -- Lazer's body produces only one ComboBreak per hold.
+                if not (is_lazer and has_tail_judge and v1tk.broke[idx]) then set_osu_combo(0) end
+                v1tk.broke[idx] = now_ms
             end
         end
     end
@@ -1790,12 +1808,13 @@ local function installKeyBridgeOsuSim()
         first_unfinished, phys_down, active_holds = {}, {}, {}
         obj_head_jr, obj_head_off, obj_head_seq, obj_finished = {}, {}, {}, {}
         obj_active_seq, obj_active_t, obj_contact, obj_tail_due = {}, {}, {}, {}
-        v1tk.nxt, v1tk.seg, v1tk.broke, v1tk.held = {}, {}, {}, 0
+        v1tk.nxt, v1tk.seg, v1tk.broke, v1tk.retaken, v1tk.held = {}, {}, {}, {}, 0
         press_seq = 0
         v1tk.nextDue = math.huge
         -- Retry reuses the immutable per-chart order and deadlines. Only
         -- input/hold state changes between attempts with this same chart.
-        if chart_notes and indexed_notes == chart_notes then
+        if chart_notes and indexed_notes == chart_notes and v1tk.windows == W
+            and v1tk.lazer == is_lazer and v1tk.tail == has_tail_judge and v1tk.v2 == is_score_v2 then
             dl_ptr = 1
             for col in pairs(lanes_idx) do first_unfinished[col]=1; active_holds[col]={} end
             return
@@ -1812,8 +1831,19 @@ local function installKeyBridgeOsuSim()
         -- per head, tail and automatic tail (up to three per long note).
         local dls, times = {}, {}
         local stride = #chart_notes+1
-        local ok_song = W.ok
-        local tail_ok_song = is_score_v2 and (W.ok * 1.5) or W.ok
+        -- Deadlines are consumed strictly before the next input. Stable
+        -- taps time out on the integer OK boundary; V1 heads still accept it.
+        local tap_late, head_late = W.ok, W.ok
+        local tail_ok_song = is_score_v2 and W.ok * 1.5 or W.ok
+        if has_tail_judge then
+            if is_lazer then
+                tap_late, head_late, tail_ok_song = W.meh, W.meh, W.meh * 1.5
+            elseif is_score_v2 then
+                tap_late, head_late, tail_ok_song = W.ok - 1, W.ok - 1, W.stableTail.ok
+            else
+                tap_late = W.ok - 1
+            end
+        end
         for i = 1, #chart_notes do
             local n = chart_notes[i]
             if n.en > last_note_end_ms then last_note_end_ms = n.en end
@@ -1828,7 +1858,7 @@ local function installKeyBridgeOsuSim()
             local ls = lanes_st[col]
             li[#li + 1] = i
             ls[#ls + 1] = n.st
-            dls[#dls + 1], times[i] = i, n.st + ok_song
+            dls[#dls + 1], times[i] = i, n.st + (n.hold and head_late or tap_late)
             if n.hold then
                 indexed_holds = indexed_holds + 1
                 dls[#dls + 1], times[stride+i] = stride+i, n.en + tail_ok_song
@@ -1857,6 +1887,7 @@ local function installKeyBridgeOsuSim()
             dl_time[i], dl_kind[i], dl_idx[i] = times[code], floor(code/stride), code%stride
         end
         indexed_notes = chart_notes
+        v1tk.windows, v1tk.lazer, v1tk.tail, v1tk.v2 = W, is_lazer, has_tail_judge, is_score_v2
     end
 
     local function set_node_visible(key, node, visible)
@@ -2209,7 +2240,7 @@ local function installKeyBridgeOsuSim()
                 elseif eff_it == 1 and r == 4 then
                     if lane[1] == 1 then
                         bar_off=nil -- timeout, no release timestamp
-                        jr = judge_v1_ln(lane[2], W_OKP, lane[4]); lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
+                        jr = judge_v1_ln(lane[2], -floor(W.meh), lane[4]); lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                     else
                         local head_jr = judge_from_hit_event(r, off, nt, false, 1.0)
                         if off < 0 then lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, false, false
@@ -2219,13 +2250,13 @@ local function installKeyBridgeOsuSim()
                         elseif head_jr == 6 and (not ln_state[hitx][3]) then set_osu_combo(0) end
                     end
                 elseif eff_it == 3 and r >= 1 and r <= 3 then
-                    jr = judge_v1_ln(lane[2], (-off > W.ok) and W_OKP or off, true)
+                    jr = judge_v1_ln(lane[2], (-off >= floor(W.ok)) and -floor(W.meh) or off, true)
                     lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                 elseif eff_it == 3 and r == 4 then
                     if lane[1] == 0 then
                         set_osu_combo(0); lane[1],lane[2],lane[3],lane[4] = 1, W_OKP, false, false
                     else
-                        jr = judge_v1_ln(lane[2], (off < 0) and W_OKP or off, (off >= 0) or lane[4])
+                        jr = judge_v1_ln(lane[2], (off < 0) and -floor(W.meh) or off, (off >= 0) or lane[4])
                         lane[1],lane[2],lane[3],lane[4] = 0, 0, false, false
                     end
                 end
@@ -2375,7 +2406,7 @@ local function installKeyBridgeOsuSim()
         saved_x, ln_state, chart_notes, indexed_notes = {}, {}, nil, nil
         obj_head_jr, obj_head_off, obj_head_seq, obj_finished = {}, {}, {}, {}
         obj_active_seq, obj_active_t, obj_tail_due, first_unfinished, phys_down = {}, {}, {}, {}, {}
-        v1tk.nxt, v1tk.seg, v1tk.broke, v1tk.held = {}, {}, {}, 0
+        v1tk.nxt, v1tk.seg, v1tk.broke, v1tk.retaken, v1tk.held = {}, {}, {}, {}, 0
         lanes_idx, lanes_st, active_holds, obj_contact = {}, {}, {}, {}
         dl_time, dl_kind, dl_idx = {}, {}, {}
         if prevFinish then return prevFinish(...) end
