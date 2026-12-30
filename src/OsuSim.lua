@@ -1723,9 +1723,21 @@ local function installKeyBridgeOsuSim()
                     -- Re-grab uses the *unscaled* window even for lazer.
                     local grab = (is_lazer and has_tail_judge) and W.meh or W.ok
                     if now_ms > n.en + grab then goto continue_press end
-                    if legacy and v1tk.broke[idx] and now_ms >= n.en - floor(W.meh)
-                        and (now_ms <= n.st + W.ok or not obj_head_seq[idx] or v1tk.broke[idx] <= n.st + W.ok) then
-                        goto continue_press
+                    local consume = false
+                    if legacy and now_ms >= n.en - W.meh then
+                        -- Only overlapping head/tail windows can turn a late
+                        -- first contact into a press on the following note.
+                        local short = n.en - n.st <= 2 * floor(W.meh)
+                        local in_head = now_ms <= n.st + W.meh
+                        local missed = obj_head_jr[idx] == 6 and not obj_head_seq[idx]
+                        if missed and short and not in_head then goto continue_press end
+                        if v1tk.broke[idx] and (short or in_head)
+                            and (now_ms <= n.st + W.ok or missed or v1tk.broke[idx] <= n.st + W.ok) then
+                            goto continue_press
+                        end
+                        -- A timed-out head has no press sequence. While its
+                        -- MEH window is open the tail owns this first press.
+                        consume = missed and in_head
                     end
                     if not active_holds[col] then active_holds[col] = {} end
                     if not active_holds[col][idx] then
@@ -1740,6 +1752,7 @@ local function installKeyBridgeOsuSim()
                         v1tk.seg[idx] = 0
                     end
                     if obj_head_jr[idx] ~= nil then
+                        if consume then break end
                         if legacy and v1tk.broke[idx] and now_ms < n.st + W.ok then
                             -- A repeat in the head window replaces the offset,
                             -- but does not award a second judgement.

@@ -49,6 +49,42 @@ checks = r"""
     send(1101,1); expect("0,0,0,1,0,1")
     start(1,tap,true)
     send(1106,1); expect("0,0,0,0,0,1")
+    -- A premature tap blocks a second input until its nominal start, not beyond.
+    for _,t in ipairs({999,1000}) do
+        start(1,{{st=1000,en=1000,col=1},{st=1100,en=1100,col=1}},true,8)
+        send(950,1); send(970,-1); send(t,1)
+        expect(t==999 and "0,0,1,0,0,1" or "0,0,1,1,0,0")
+    end
+    -- At OD8 the late OK equality expires taps but still accepts a hold head.
+    for _,t in ipairs({1102,1103,1104}) do
+        start(1,tap,true,8)
+        send(t,1); expect(t<1103 and "0,0,0,1,0,0" or "0,0,0,0,0,1")
+        start(1,hold,true,8)
+        send(t,1); send(2000,-1)
+        expect(t<=1103 and "0,0,0,1,0,0" or "0,0,0,0,1,0")
+    end
+    -- A short hold can still accept a late head past its nominal end.
+    start(1,{{st=1000,en=1069,col=1,hold=true}},true,8.5)
+    send(1101,1); send(1109,-1); expect("0,0,0,1,0,0")
+    -- Report #250, translated to a 1 s start. One key-down cannot both
+    -- recover the old tail and consume the next note.
+    start(1,{{st=1000,en=1117,col=1,hold=true},{st=1235,en=1235,col=1}},true)
+    send(1115,1); assert(obj_active_seq[1] and not obj_head_seq[2])
+    send(1165,-1); send(1275,1); expect("0,1,0,0,1,0")
+    local pair={{st=1000,en=1190,col=1,hold=true},{st=1230,en=1230,col=1}}
+    for _,t in ipairs({1126,1127,1128}) do
+        start(1,pair,true,8)
+        send(t,1); send(1150,-1); send(1230,1)
+        expect(t<=1127 and "1,0,0,0,1,0" or "0,0,0,1,0,1")
+    end
+    -- A real early press (even a miss) has a sequence and remains distinct
+    -- from a timeout. An early MEH on the next note still locks the old one.
+    start(1,pair,true,8)
+    send(840,1); send(930,-1); send(1126,1)
+    expect("0,0,0,0,1,1")
+    start(1,hold,true,8)
+    send(1000,1); send(1060,-1); send(1940,1); send(2000,-1)
+    expect("0,0,0,0,1,0")
     -- Stable V2 scales integer windows, lazer scales the full half-ms window.
     for _,off in ipairs({-65,-64,-26,-25,25,26,64,65}) do
         local a=math.abs(off)
