@@ -43,7 +43,7 @@ node tools/updates/mirror.mjs verify "outputs/updates/v$version" "v$version"
 
 先将代码和 [同步工作流](../.github/workflows/update-mirrors.yml) 合入主分支。将上述目录内所有附件上传到对应 GitHub Release 草稿，正文使用同版本的公告。确认版本和附件无误再发布为 Latest，核对公开下载和校验值。失败重试请复用同一套签名文件，不要换掉已发布版本的 EXE。
 
-发布正式版后，Actions 读取当前 Latest，验证签名与所有附件。配置了 CNB 时，先上传 Release 附件并匿名回读，再更新 `updates` 分支的 `stable.json`。配置了 Pages 时，独立部署相同文件并回读。可在 Actions 手动重跑。未配置的镜像会跳过，普通提交和预发布不会触发推送。当前 Pages 已提供 v2.1.16 的签名清单和原版程序。v2.1.16 的 GitHub Release 没有签名清单，首次同步工作流请等到带签名清单的正式版发布后再运行。
+发布正式版后，Actions 读取当前 Latest，验证签名与所有附件。配置了 CNB 时，先上传 Release 附件并匿名回读，再更新 `updates` 分支的 `stable.json`。配置了 Pages 时，独立部署相同文件并回读。可在 Actions 手动重跑。未配置的镜像会跳过，普通提交和预发布不会触发推送。从 v2.1.17 开始，GitHub 正式版附带签名清单。v2.1.16 及此前的转换器没有内置更新功能，需手动下载一次。
 
 ## 故障处理
 

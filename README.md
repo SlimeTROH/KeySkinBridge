@@ -1,8 +1,8 @@
 # KeySkinBridge (Malody & osu!mania 皮肤双向转换器)
 
-**[下载最新版 Windows 单文件 EXE](https://github.com/SlimeTROH/KeySkinBridge/releases/latest/download/MalodyKeyBridge.exe)** · [完整压缩包和更新说明](https://github.com/SlimeTROH/KeySkinBridge/releases/latest)
+**[下载最新版 Windows 单文件 EXE](https://github.com/SlimeTROH/KeySkinBridge/releases/latest/download/MalodyKeyBridge.exe)** · [国内下载（CNB）](https://cnb.cool/SlimeTROH/ManiaBridge/-/releases/download/v2.1.17/MalodyKeyBridge.exe) · [完整压缩包和更新说明](https://github.com/SlimeTROH/KeySkinBridge/releases/latest)
 
-> **Version**: `2.1.16`<br>
+> **Version**: `2.1.17`<br>
 > **Authors**: **SlimeTROH · Gemini · GPT**  
 > **Osu 模拟脚本提供**: **Anson_98**
 
@@ -10,7 +10,7 @@
 
 ---
 
-## 2.1.17 开发版 · 本机皮肤、直轨布局与更新
+## 2.1.17 · 本机皮肤、直轨布局与更新
 
 - 点击「本机 Malody V 皮肤」直接搜索、批量添加已安装的 Key 皮肤。找不到时可手选游戏目录或 skin 文件夹。默认导出到下载目录下的「Malody V 皮肤」，已指定的输出路径优先。原安装文件保持不变。
 - 添加 osu! 计分后，默认隐藏 Malody 和 osu! 判定图，保留 Malody 连击。两套判定图可任选一套开启。普通转换和单开判定条保留原判定。原包已有选项时，可用「读取原布局」沿用之前的选择。
@@ -177,7 +177,7 @@ KeySkinBridge/
 
 ## 技术文档与发布记录
 
-- [2.1.17 本机皮肤、直轨布局与增量更新（未发布）](docs/release-2.1.17.md)
+- [2.1.17 本机皮肤、直轨布局与增量更新](docs/release-2.1.17.md)
 - [2.1.16 Malody V 皮肤选项指南](docs/release-2.1.16.md)
 - [2.1.15 图片格式兼容](docs/release-2.1.15.md)
 - [2.1.14 提前松手后的长条显示](docs/release-2.1.14.md)

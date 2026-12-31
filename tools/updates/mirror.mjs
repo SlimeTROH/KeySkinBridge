@@ -68,7 +68,7 @@ async function cnb({p,files,raw}){
     const git=(...args)=>execFileSync('git',['-c','credential.helper=','-c','core.hooksPath=/dev/null',...args],{
         cwd,encoding:'utf8',env:{...env,GIT_ASKPASS:ask,GIT_TERMINAL_PROMPT:'0'}
     }).trim();
-    git('init','--quiet','-b','updates');
+    git('init','--quiet','--object-format=sha1','-b','updates');
     git('config','user.name','KeySkinBridge Release');
     git('config','user.email','github-actions[bot]@users.noreply.github.com');
     git('remote','add','origin',site);
