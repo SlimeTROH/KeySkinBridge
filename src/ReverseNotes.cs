@@ -447,8 +447,8 @@ namespace KeySkin
                 {
                     double dx=lane-(Keys+1)*.5;
                     values.Add("anchor=4");
-                    values.Add("pos="+NotePair(Width*.5+dx*fw,far));
-                    values.Add("pos2="+NotePair(Width*.5+dx*pw,near));
+                    values.Add("pos="+NotePair(TrackOrigin+dx*fw,far));
+                    values.Add("pos2="+NotePair(TrackOrigin+dx*pw,near));
                     values.Add("size="+NotePair(fw,NotePlaneHeight(Height,tallest)));
                     values.Add("size2="+NotePair(pw,NotePlaneHeight(JudgeY,tallest)));
                 }
@@ -485,13 +485,13 @@ namespace KeySkin
 
         void NotePlayField(double y,double pitch)
         {
-            double w=pitch*Keys,x=(Width-w)*.5;
+            double w=pitch*Keys,x=TrackOrigin-w*.5;
             Node("_trackbg_reverse","type=2","anchor=6","zindex=1","pos="+NotePair(x,0),
                 "size="+NotePair(w,Height),"color=#05070B","opacity=78");
             for(int i=0;i<=Keys;i++)
                 Node("_kb_edge_"+i,"type=2","anchor=7","zindex=2","pos="+NotePair(x+pitch*i,0),
                     "size="+NotePair(i==0||i==Keys?2:1,Height),"color=#DDEAF9","opacity="+(i==0||i==Keys?80:27));
-            Node("_kb_judge_line","type=2","anchor=4","zindex=3","pos="+NotePair(Width*.5,y),
+            Node("_kb_judge_line","type=2","anchor=4","zindex=3","pos="+NotePair(TrackOrigin,y),
                 "size="+NotePair(w,3),"color=#D8EEFF","opacity=95");
             Warn("V 默认轨道使用旧版色块、分轨线和判定线近似还原。");
         }
@@ -520,8 +520,8 @@ namespace KeySkin
             double factor=img.N(6);
             double width=factor<=0?size.Width*Scale/1.5:img.I(17)==0?pitch*Keys*factor/100:factor*Scale/1.5;
             double height=size.Width>0?width*size.Height/size.Width:1;
-            Node("bar","tex="+file,"anchor=4","zindex=10","pos="+NotePair(Width*.5,Height),
-                "pos2="+NotePair(Width*.5,near),"size="+NotePair(width*farPitch/pitch,height),
+            Node("bar","tex="+file,"anchor=4","zindex=10","pos="+NotePair(TrackOrigin,Height),
+                "pos2="+NotePair(TrackOrigin,near),"size="+NotePair(width*farPitch/pitch,height),
                 "size2="+NotePair(width,height),img.I(8)!=0?"flip=0":null);
         }
 
@@ -556,7 +556,7 @@ namespace KeySkin
                 double pitch=NoteTrackWidth(JudgeY);
                 for(int lane=1;lane<=Keys;lane++)
                 {
-                    double left=Width*.5+(lane-1-Keys*.5)*pitch;
+                    double left=TrackOrigin+(lane-1-Keys*.5)*pitch;
                     zones[lane]=Tuple.Create(1,NotePair(left,0)+","+NotePair(pitch,Height));
                 }
             }

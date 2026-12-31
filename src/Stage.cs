@@ -10,7 +10,7 @@ namespace KeySkin
 {
     // Full gameplay static preview surface with magnetic HUD alignment snapping.
     // Drag hit areas are derived from measured elements in the actual letterboxed viewport.
-    internal sealed class Stage : FrameworkElement
+    internal sealed partial class Stage : FrameworkElement
     {
         double aspect;
         internal double HandsScale=1, DeviceAspect;
@@ -69,7 +69,7 @@ namespace KeySkin
 
         public double CenterWidgetOnTrackX(int widgetIndex)
         {
-            double trackCenter = (source?.TrackCenterX ?? 0.5) * 100.0;
+            double trackCenter = layout?.Center ?? (source?.TrackCenterX ?? 0.5) * 100.0;
             if (widgetIndex == 4 || area.Width < 2 || widgetIndex < 0 || widgetIndex >= hit.Length || hit[widgetIndex].IsEmpty)
                 return Math.Round(Clamp(trackCenter, 0, 100), 1);
             double halfW = (hit[widgetIndex].Width / area.Width) * 50.0;
@@ -102,7 +102,7 @@ namespace KeySkin
 
         public void Show(PreviewData skin, OsuSimOptions sim, double? cut, int selected, BitmapSource judgePreview = null)
         {
-            bool hideJudge = sim?.Enabled == true && sim.ShowJudge6;
+            bool hideJudge = sim?.Enabled == true && (sim.ShowJudge6 || !sim.ShowMalodyJudge);
             bool hideCombo = sim?.Enabled == true && sim.ReplaceNativeCombo;
             if (source != skin || customCut != cut || hideJudge != lastHideNativeJudge || hideCombo != lastHideNativeCombo)
             {
@@ -176,6 +176,7 @@ namespace KeySkin
             dc.DrawDrawing(track);
             for (int i = 0; i < 5; i++) hit[i] = Rect.Empty;
             if (options?.HasAnyOutput == true) Hud(dc);
+            if(trackEditing && layout!=null) DrawTrackHandles(dc);
             dc.Pop();
         }
 
@@ -191,6 +192,7 @@ namespace KeySkin
             // Layer 0: Background
             DrawElements(dc, PreviewLayer.Background);
 
+            if (map!=null)dc.PushTransform(TrackTransform());
             // Default lane backdrop (when skin doesn't provide its own track backdrop)
             if (!source.CustomTrackBackdrop)
             {
@@ -203,9 +205,11 @@ namespace KeySkin
                 }
             }
 
+            if (map!=null)dc.Pop();
             // Layer 1: TrackBelow (stage edges, lane backgrounds, judge line, barlines, key lights)
             DrawElements(dc, PreviewLayer.TrackBelow);
 
+            if (map!=null)dc.PushTransform(TrackTransform());
             // Keys underneath notes if skin specifies KeysUnderNotes
             if (source.KeysUnderNotes) DrawKeys(dc, h);
 
@@ -231,6 +235,7 @@ namespace KeySkin
             // Keys above notes (default)
             if (!source.KeysUnderNotes) DrawKeys(dc, h);
 
+            if (map!=null)dc.Pop();
             DrawCover(dc);
             // Layer 2: TrackAbove (stage bottom cover, hit burst glow)
             DrawElements(dc, PreviewLayer.TrackAbove);
@@ -300,6 +305,10 @@ namespace KeySkin
                 if (el.Role == PreviewRole.Combo && lastHideNativeCombo) continue;
                 if (el.Alpha <= 0) continue;
 
+                bool shift=map!=null && (el.Role==PreviewRole.JudgeLine || el.Role==PreviewRole.KeyLight ||
+                    el.Role==PreviewRole.Decor && map.Art(el.ModuleName,el.X,el.W,el.H,el.Plane ||
+                        (el.ModuleName==null && (layer==PreviewLayer.TrackAbove || layer==PreviewLayer.TrackBelow))));
+                if(shift)dc.PushTransform(TrackTransform());
                 bool pushedOpacity = el.Alpha < 1;
                 if (pushedOpacity) dc.PushOpacity(el.Alpha);
                 try
@@ -336,6 +345,7 @@ namespace KeySkin
                 finally
                 {
                     if (pushedOpacity) dc.Pop();
+                    if(shift)dc.Pop();
                 }
             }
         }
@@ -616,9 +626,9 @@ namespace KeySkin
             if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0 || source == null || area.Width < 2) return;
 
             const double tol = 1.3;
-            double trackL = source.TrackLeftX * 100.0;
-            double trackR = source.TrackRightX * 100.0;
-            double trackC = source.TrackCenterX * 100.0;
+            double trackL = layout?.Left ?? source.TrackLeftX * 100.0;
+            double trackR = layout!=null?layout.Left+layout.Width:source.TrackRightX*100;
+            double trackC = layout?.Center ?? source.TrackCenterX*100;
             double judgeY = source.JudgeLineY * 100.0;
 
             double curX = x, curY = y;
@@ -698,6 +708,7 @@ namespace KeySkin
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
         {
             origin = e.GetPosition(this);
+            if(BeginTrack(origin)) {e.Handled=true;return;}
             int index = Target(origin);
             if (index < 0 || !BeginEdit(index)) return;
             moving = index;
@@ -711,7 +722,8 @@ namespace KeySkin
         protected override void OnMouseMove(MouseEventArgs e)
         {
             var p = e.GetPosition(this);
-            Cursor = moving >= 0 || Target(p) >= 0 ? Cursors.SizeAll : Cursors.Arrow;
+            if(trackDrag!=0 && e.LeftButton==MouseButtonState.Pressed){MoveTrack(p);return;}
+            Cursor = moving >= 0 || Target(p) >= 0 ? Cursors.SizeAll : TrackCursor(p);
             if (moving < 0 || e.LeftButton != MouseButtonState.Pressed) return;
             double x = Clamp(initial[0] + 100 * (p.X - origin.X) / Math.Max(1, area.Width), 0, 100);
             double y = Clamp(initial[1] - 100 * (p.Y - origin.Y) / Math.Max(1, area.Height), 0, 100);
@@ -727,6 +739,7 @@ namespace KeySkin
         protected override void OnLostMouseCapture(MouseEventArgs e)
         {
             moving = -1;
+            trackDrag=0;
             snapLineX = snapLineY = null;
             snapTextX = snapTextY = null;
             EndEdit?.Invoke();

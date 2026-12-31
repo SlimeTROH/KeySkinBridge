@@ -29,7 +29,8 @@ namespace KeySkin
         public bool ShowRatio = true;
         public bool ShowJudgeCounts = true;
         public bool ShowJudge6 = false; // Switch between the four native grades and six independent osu! grades.
-        public bool ReplaceNativeCombo = true; // true = hide native Malody combo and show osu! combo in-place; false = keep native Malody combo untouched
+        public bool ShowMalodyJudge = false;
+        public bool ReplaceNativeCombo = false; // true = hide native Malody combo and show osu! combo in-place; false = keep native Malody combo untouched
         public bool ShowResultCard = true; // true = show floating osu!mania result card on natural song finish (click to close / auto-clear)
         public bool AutoLayout = true;
         public int Pinned; // bit per score, accuracy, ratio, counts, hit bar
@@ -131,6 +132,7 @@ namespace KeySkin
         public const string VarScoreV2       = "Osu Score v2";
         public const string VarShowRatio     = "显示彩黄比 (PF:GR)";
         public const string VarShowJudgeCnt  = "显示 Osu 判定计数 (彩300~Miss)";
+        public const string VarMalodyJudge = "显示 Malody 原判定图 (未启用六档时)";
         public const string VarJudge6        = "Osu 6档判定显示 (保留原动画)";
         public const string VarReplaceCombo  = "Osu 连击替换原连击 (隐藏原连击)";
         public const string VarResultCard    = "结算页保留 Osu 成绩卡片";
@@ -357,7 +359,7 @@ namespace KeySkin
                 "kb_osu_c0", "kb_osu_c1", "kb_osu_c2", "kb_osu_c3", "kb_osu_c4", "kb_osu_c5", "kb_osu_c6",
                 "kb_osu_j1", "kb_osu_j2", "kb_osu_j3", "kb_osu_j4", "kb_osu_j5", "kb_osu_j6",
                 "kb_hb_bg", "kb_hb_r", "kb_hb_avg",
-                VarEnable, VarOd, VarUseOsuOd, VarScoreMode, VarScoreV2, "Osu 尾判模式 (auto/on/off)", "Osu 尾判模式 (开启Turbo尾判时勾选)", VarShowRatio, VarShowJudgeCnt, "显示 Osu 判定计数 (MAX~Miss)", VarJudge6, VarReplaceCombo, "Osu 连击原地替换原连击 (隐藏原连击)", "显示 Osu 连击 (不涨长条连击)", "显示 Osu 连击 (独立显示)", "Osu 连击同步 (防长条乱加连)", VarResultCard, VarShowHitBar, VarHitBarScale, VarLnCut
+                VarEnable, VarOd, VarUseOsuOd, VarScoreMode, VarScoreV2, "Osu 尾判模式 (auto/on/off)", "Osu 尾判模式 (开启Turbo尾判时勾选)", VarShowRatio, VarShowJudgeCnt, "显示 Osu 判定计数 (MAX~Miss)", VarJudge6, VarMalodyJudge, VarReplaceCombo, "Osu 连击原地替换原连击 (隐藏原连击)", "显示 Osu 连击 (不涨长条连击)", "显示 Osu 连击 (独立显示)", "Osu 连击同步 (防长条乱加连)", VarResultCard, VarShowHitBar, VarHitBarScale, VarLnCut
             };
             for (int i = 1; i <= LegacyHitBarTicks; i++) set.Add("kb_hb_t" + i);
             return set;
@@ -634,6 +636,7 @@ namespace KeySkin
             list.Add(MakeBoolVar(VarShowJudgeCnt, opts.ShowJudgeCounts,    965));
             list.Add(MakeBoolVar(VarReplaceCombo, opts.ReplaceNativeCombo, 966));
             list.Add(MakeBoolVar(VarJudge6,       opts.ShowJudge6,         967));
+            list.Add(MakeBoolVar(VarMalodyJudge, !opts.Enabled || opts.ShowMalodyJudge, 972));
             list.Add(MakeBoolVar(VarResultCard,   opts.ShowResultCard,     968));
             list.Add(MakeBoolVar(VarShowHitBar,   opts.ShowHitBar,         969));
             list.Add(MakeStringVar(VarHitBarScale, NumScale(opts.HitBarScale), 970));
@@ -672,7 +675,10 @@ namespace KeySkin
             foreach (int index in new[] { 1, 3, 4, 6 })
             {
                 GradeSize(images[index-1],width,out var w,out var h);
-                grades.Msg(1,new Pb().Str(1,"kb_osu_j" + index + ".png").Real(6,w).Real(7,h));
+                // V's judgment renderer always instantiates a frame player.
+                // Even static grades need a one-frame sequence and a start index.
+                grades.Msg(1,new Pb().Str(1,"kb_osu_j" + index + ".png").Real(6,w).Real(7,h)
+                    .Int(3,1).Str(11,"kb_osu_j").Int(12,index));
             }
             return new Module { Name="kb_native_judge", Kind=Kind.Judgment, Usage=Usage.Judge,
                 X=50, Y=45, Z=953, Slot=9, Content=grades };
@@ -759,6 +765,8 @@ namespace KeySkin
             bool enabled = true;
             bool hasModeVar = false;
             bool hasHitBarVar = false;
+            // Older packages used the native image whenever six grades were off.
+            target.ShowMalodyJudge = true;
             try
             {
                 foreach (var mod in root.All(3))
@@ -832,6 +840,10 @@ namespace KeySkin
                             foundAny = true;
                             target.ShowJudgeCounts = sv.I(3) != 0;
                             break;
+                        case VarMalodyJudge:
+                            foundAny = true;
+                            target.ShowMalodyJudge = sv.I(3) != 0;
+                            break;
                         case VarJudge6:
                             foundAny = true;
                             target.ShowJudge6 = sv.I(3) != 0;
@@ -863,6 +875,7 @@ namespace KeySkin
                 }
             }
             catch { }
+            if (target.ShowJudge6) target.ShowMalodyJudge = false;
             target.Enabled = foundAny && enabled;
             if (!hasHitBarVar) target.ShowHitBar = false;
             return foundAny;

@@ -134,7 +134,17 @@ run(dll, inject(read("OsuSim"), r"""
     assert(plays==1 and mods[6].Alpha==0 and native.X==-5000)
     detach_visual_hooks()
     assert(not _kbSixActive and native.X==0 and native.Alpha==100)
-    print("six tiers: chord, integer alpha, exclusive rendering, retry and teardown OK")
+    use_osu_judge6=false; mob.nativeJudge=false; setup_visual_hooks()
+    assert(_kbSixActive and not mob.judgeMode and native.X==-5000)
+    local before=plays
+    apply_grade(1,false); Update()
+    assert(plays==before and mods[1].Alpha==0)
+    native.X=0; OnRetry()
+    assert(native.X==-5000 and not mob.judgeMode)
+    mob.nativeJudge=true; setup_visual_hooks()
+    assert(not _kbSixActive and not mob.judgeMode and native.X==0 and native.Alpha==100)
+    detach_visual_hooks()
+    print("six tiers: exclusive and hidden modes, native restore, retry and teardown OK")
 """))
 run(dll, inject(read("OsuSim"), r"""
     -- Unity copies assigned Vector2 values. Mock that behavior explicitly.

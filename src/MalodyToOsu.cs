@@ -450,7 +450,7 @@ namespace KeySkin
         }
 
         // Convert one validated 4.x key mode into a [Mania] ini section + @2x assets
-        string BuildManiaSection(Mui doc, Images imgs, StraightLayout lay, out int preferredFps)
+        string BuildManiaSection(Mui doc, Images imgs, StraightLayout lay, out int preferredFps, TrackLayout tracks=null)
         {
             preferredFps = 60;
             int k = lay.Keys;
@@ -467,6 +467,18 @@ namespace KeySkin
 
             int minColW480 = colW480.Min();
             int colStart480 = Math.Max(0, (int)Math.Round(lay.StageLeft * Scale720To480));
+            if(tracks!=null)
+            {
+                tracks.Legacy(doc,imgs,k);
+                var columns=new OsuManiaSection(k);
+                for(int i=0;i<k;i++)columns.ColumnWidth[i]=colW480[i];
+                for(int i=0;i<spacing480.Length;i++)columns.ColumnSpacing[i]=spacing480[i];
+                var values=new Dictionary<string,string>();
+                tracks.Osu(columns,doc.SourceAspectRatio,values);
+                colStart480=int.Parse(values["ColumnStart"]);
+                colW480=values["ColumnWidth"].Split(',').Select(int.Parse).ToArray();
+                if(k>1)spacing480=values["ColumnSpacing"].Split(',').Select(int.Parse).ToArray();
+            }
             double hitFromBottom720 = lay.UpsideDown ? (Height720 - lay.HitY720) : lay.HitY720;
             int hitPos480 = (int)Clamp(Math.Round(480.0 - hitFromBottom720 * Scale720To480), 240, 480);
             // Exact 720p distance from bottom corresponding to the integer HitPosition emitted into skin.ini
@@ -1687,7 +1699,7 @@ namespace KeySkin
         }
 
         public static Conversion.Result Convert(string input, string output, Action<string> log,
-            double aspect = 16d / 9, double compensation = 0, string stockPath = null, JudgeMode judgeMode = JudgeMode.AutoDerive, double? lnCutPx = null)
+            double aspect = 16d / 9, double compensation = 0, string stockPath = null, JudgeMode judgeMode = JudgeMode.AutoDerive, double? lnCutPx = null,TrackLayout tracks=null)
         {
             string fullInput = Path.GetFullPath(input);
             string outDir = Path.GetFullPath(output);
@@ -1760,7 +1772,7 @@ namespace KeySkin
                                     skippedReasons.Add(reason);
                                     continue;
                                 }
-                                string secIni = exporter.BuildManiaSection(doc, imgs, straight, out int fps);
+                                string secIni = exporter.BuildManiaSection(doc, imgs, straight, out int fps,tracks);
                                 if (sections.Count == 0) commonFps = fps;
                                 sections[k] = secIni;
                                 if (!hudExported)

@@ -127,7 +127,7 @@ namespace KeySkin
         public int Keys,Angle,JudgePos;
         public double SourceWidth=Mui.Width;
         public bool ThreeD;
-        public bool PreferNative,NativeNotes;
+        public bool PreferNative,NativeNotes,TrackEdit;
         public double Scale,Compensation;
         public readonly List<Module> Modules=new List<Module>();
         public readonly SortedSet<int> Disabled=new SortedSet<int>();
@@ -251,7 +251,7 @@ namespace KeySkin
             if(EnableOsuSim) scripts.Add(OsuSim.BuildLuaBlock(Modules.Where(m => m.Usage==Usage.Judge).Select(m => m.Name),Modules));
             scripts.Add(SceneCleanup(Keys));
             string code=string.Join("\n",scripts);
-            return Hands<100?SmallHands.Install(code,new VMsg(Encode().ToArray()),Hands.Value,SourceWidth/Mui.Height,Keys):code;
+            return code;
         }
         public Pb Encode()
         {

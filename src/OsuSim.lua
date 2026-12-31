@@ -255,7 +255,7 @@ local function installKeyBridgeOsuSim()
     local active = false
     local show_ratio = true
     local show_jcnt = true
-    local use_osu_combo = true
+    local use_osu_combo = false
     local use_osu_judge6 = false
     local show_result_card = true
     local is_score_v2 = false
@@ -305,7 +305,7 @@ local function installKeyBridgeOsuSim()
     -- broke stores the last early release time in song ms. Lua treats 0 as true.
     local v1tk = { nxt = {}, seg = {}, broke = {}, retaken = {}, held = 0, nextDue = math.huge }
     local mob = {
-        judgeMode = false, jMods = {}, nativeNames = { "judge-1" }, animated = {},
+        nativeJudge = true, judgeMode = false, jMods = {}, nativeNames = { "judge-1" }, animated = {},
         jY = 0, curJr = nil, lsc = -1, ldy = -999, lal = -1,
         hiddenJudges = {},
         -- Auto-calibrated Malody audio offset (hit_dis) delta for independent engine:
@@ -1333,8 +1333,9 @@ local function installKeyBridgeOsuSim()
 
         -- The exporter knows the names of the real judgment modules. Avoid
         -- scanning frame players (press lights can have the same runtime type).
-        if active and use_osu_judge6 and mob.ready then
-            mob.judgeMode = true
+        mob.judgeMode = active and use_osu_judge6 and mob.ready
+        if active and (mob.judgeMode or not mob.nativeJudge) then
+            -- Suppress native grade animations also in the "both hidden" mode.
             _kbSixActive = true
             for _, name in ipairs(mob.nativeNames) do
                 local m = Module:Find(name)
@@ -2045,7 +2046,8 @@ local function installKeyBridgeOsuSim()
         active = get_bool_var("Osu 实时显示 (Acc/Score)", true)
         show_ratio = get_bool_var("显示彩黄比 (PF:GR)", true)
         show_jcnt = get_bool_var_any("显示 Osu 判定计数 (彩300~Miss)", "显示 Osu 判定计数 (MAX~Miss)", true)
-        use_osu_combo = get_bool_var_any("Osu 连击替换原连击 (隐藏原连击)", "Osu 连击原地替换原连击 (隐藏原连击)", true)
+        use_osu_combo = get_bool_var_any("Osu 连击替换原连击 (隐藏原连击)", "Osu 连击原地替换原连击 (隐藏原连击)", false)
+        mob.nativeJudge = get_bool_var("显示 Malody 原判定图 (未启用六档时)", true)
         use_osu_judge6 = get_bool_var("Osu 6档判定显示 (保留原动画)", false)
         show_result_card = get_bool_var("结算页保留 Osu 成绩卡片", true)
         hb.show = get_bool_var("显示实时判定条 (Hit Error Bar)", true)
@@ -2295,7 +2297,7 @@ local function installKeyBridgeOsuSim()
         destroy_result_card()
         if active then
             pcall(reset_state)
-            if use_osu_combo or mob.judgeMode then rehide_native_combos() end
+            if use_osu_combo or #mob.hiddenJudges>0 then rehide_native_combos() end
         elseif hb.barOnly then
             pcall(reset_hit_bar)
         end

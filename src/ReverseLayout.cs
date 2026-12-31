@@ -40,7 +40,7 @@ namespace KeySkin
 
         double TrackPlaneScaleY()
         {
-            if (!ThreeD || VAngle <= 0) return TrackPlaneScaleX();
+            if (!ThreeD || VAngle <= 0) return OriginalPitch * Keys / 1680.0;
             var cam = new LegacyCamera(Angle);
             double near = cam.UnprojectY(JudgeY);
             double step = cam.UnprojectY(TrackScreenY(10.0)) - near;
@@ -179,14 +179,14 @@ namespace KeySkin
             {
                 double x4 = localX / 1.5;
                 if (anchorNote)
-                    x4 = Width * 0.5 + (lane - (Keys + 1) * 0.5) * NoteTrackWidth(JudgeY) + dx / 1.5;
+                    x4 = TrackOrigin + (lane - (Keys + 1) * 0.5) * NoteTrackWidth(JudgeY) + dx / 1.5;
                 return new[] { x4, localY / 1.5, rw / 1.5, rh / 1.5 };
             }
 
             var cam = new LegacyCamera(ThreeD ? Angle : 0);
             double near = cam.UnprojectY(JudgeY);
             double sx = TrackPlaneScaleX(), sy = TrackPlaneScaleY();
-            double tx = Width * 0.5 + (localX - 840.0) * sx;
+            double tx = TrackOrigin + (localX - 840.0) * sx;
             double ty = near + localY * sy;
             double tw = rw * sx;
             double th = rh * sy;

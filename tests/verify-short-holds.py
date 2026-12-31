@@ -83,20 +83,24 @@ OnFinish()
 with tempfile.TemporaryDirectory() as t:
     d=Path(t)
     src=d/'arbitrary.msz'
-    with zipfile.ZipFile(src,'w') as z:
-        z.writestr('top.png',art(10,45))
-        z.writestr('tap.png',art(40,30))
-        z.writestr('thin.png',art(10,45))
-        z.writestr('half.png',art(20,40))
-        z.writestr('under.png',art(19,40))
-        z.writestr('body.png',art(100))
-        lines=['@unit 720']
-        for i,h in enumerate(['thin','tap','half','under'],1):
-            x=640+(i-2.5)*120
-            lines.extend([f'note-{i}', '  type=2', '  tex=tap.png','  tex2=body.png',
-                          '  tex3=top.png', f'  tex5={h}.png', '  size=120,100','  anchor=4',
-                          f'  pos={x:g},720',f'  pos2={x:g},80'])
-        z.writestr('script-key-4K.mui','\n'.join(lines))
+    def make(src, center):
+        with zipfile.ZipFile(src,'w') as z:
+            z.writestr('top.png',art(10,45))
+            z.writestr('tap.png',art(40,30))
+            z.writestr('thin.png',art(10,45))
+            z.writestr('half.png',art(20,40))
+            z.writestr('under.png',art(19,40))
+            z.writestr('body.png',art(100))
+            lines=['@unit 720']
+            for i,h in enumerate(['thin','tap','half','under'],1):
+                x=center+(i-2.5)*120
+                lines.extend([f'note-{i}', '  type=2', '  tex=tap.png','  tex2=body.png',
+                              '  tex3=top.png', f'  tex5={h}.png', '  size=120,100','  anchor=4',
+                              f'  pos={x:g},720',f'  pos2={x:g},80'])
+            z.writestr('script-key-4K.mui','\n'.join(lines))
+    # Off-centre paths require legacy geometry. A regular centred skin
+    # automatically uses the native path even without --native-notes.
+    make(src, 620)
     for cut in (0,60,110,300):
         pack,script=export(src,d/str(cut),cut)
         limits = re.search(r'local shortHolds=(.*)',script)[1]
@@ -105,7 +109,10 @@ with tempfile.TemporaryDirectory() as t:
         verify_geometry(script,cut)
     adjusted,reused=export(pack,d/'adjusted',60)
     verify_geometry(reused,60)
-    _,native=export(src,d/'native',60,'--native-notes')
+    make(src,640)
+    _,native=export(src,d/'native',60)
+    _,forced=export(src,d/'forced',60,'--native-notes')
+    assert native==forced
     assert 'installKeyBridgeLnCut' in native
     limits=re.search(r'local shortHolds=(.*)',native)[1]
     assert '[1]=' in limits and '[2]=' not in limits and '[3]=' in limits,limits

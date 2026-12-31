@@ -129,10 +129,11 @@ namespace KeySkin
             }
             pitch=Median(pitches,Math.Min(110,110*4.0/keys));
             judgmentY=Median(positions,55);
-            if(skin.PreferNative)
+            if(skin.PreferNative || !doc.ThreeD && !doc.IsClassic)
             {
                 skin.NativeNotes=CanUseNativeNotes();
-                doc.Warn(skin.NativeNotes
+                if(skin.NativeNotes || skin.PreferNative || skin.TrackEdit)
+                    doc.Warn(skin.NativeNotes
                     ?"使用 V 原生音符，按轨宽与倾角拟合，尺寸和滚动距离可能与旧版不同。"
                     :"布局未满足原生音符条件，已沿用默认绘制。");
             }
@@ -185,11 +186,12 @@ namespace KeySkin
             double nearPitch=(x[keys-1]-x[0])/(keys-1),farPitch=(far[keys-1]-far[0])/(keys-1);
             if(nearPitch<=0 || farPitch<=0 || farPitch>nearPitch+2 || !doc.ThreeD && Math.Abs(farPitch-nearPitch)>2) return false;
             if(!doc.ThreeD && (nearPitch*keys<112 || nearPitch*keys>1344)) return false;
+            double center=skin.TrackEdit && !doc.ThreeD ? (x[0]+x[keys-1])*.5 : Mui.Width/2;
             for(int i=0;i<keys;i++)
             {
                 double lane=i-(keys-1)*.5;
-                if(Math.Abs(x[i]-Mui.Width/2-lane*nearPitch)>3 ||
-                    Math.Abs(far[i]-Mui.Width/2-lane*farPitch)>3) return false;
+                if(Math.Abs(x[i]-center-lane*nearPitch)>3 ||
+                    Math.Abs(far[i]-center-lane*farPitch)>3) return false;
             }
             pitch=nearPitch;
             judgmentY=y;

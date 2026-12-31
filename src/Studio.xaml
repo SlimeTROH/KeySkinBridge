@@ -64,7 +64,7 @@
                 </Viewbox>
                 <TextBlock Text="KeySkinBridge" FontFamily="Segoe UI" FontSize="18" FontWeight="DemiBold" VerticalAlignment="Center" Margin="9,0,8,1"/>
                 <Border Background="#222939" CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
-                    <TextBlock Text="2.1.16" FontFamily="Segoe UI" FontWeight="DemiBold" Foreground="#B8C1D7" FontSize="11"/>
+                    <TextBlock x:Name="BuildVersion" FontFamily="Segoe UI" FontWeight="DemiBold" Foreground="#B8C1D7" FontSize="11"/>
                 </Border>
                 <Border Background="{StaticResource Inset}" BorderBrush="#262D3D" BorderThickness="1" CornerRadius="9" Padding="3" Margin="20,0,0,0" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
@@ -78,7 +78,10 @@
                     </StackPanel>
                 </Border>
             </StackPanel>
-            <Button x:Name="HelpButton" HorizontalAlignment="Right" Style="{StaticResource Quiet}" Tag="{StaticResource Help}" Content="使用说明" VerticalAlignment="Center" ToolTip="使用说明   F1"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <Button x:Name="Updates" MinHeight="30" FontSize="13" Content="检查更新" Tag="{StaticResource Reset}" Style="{StaticResource Quiet}" Foreground="{StaticResource Mint}" ToolTip="版本、下载线路与代理" Margin="0,0,5,0"/>
+                <Button x:Name="HelpButton" HorizontalAlignment="Right" Style="{StaticResource Quiet}" Tag="{StaticResource Help}" Content="使用说明" VerticalAlignment="Center" ToolTip="使用说明   F1"/>
+            </StackPanel>
         </Grid>
     </Border>
 
@@ -120,6 +123,7 @@
                                 <Button x:Name="AddFiles" Tag="{StaticResource Add}" Content="添加皮肤" Style="{StaticResource Light}" MinHeight="31" Padding="10,0" FontSize="12.5" ToolTip="选择一个或多个皮肤包    Ctrl + O"/>
                                 <Button x:Name="AddFolder" Grid.Column="2" Tag="{StaticResource Folder}" MinHeight="31" Padding="8,0" ToolTip="添加一个皮肤文件夹    Ctrl + Shift + O" AutomationProperties.Name="添加文件夹"/>
                             </Grid>
+                            <Button x:Name="FromGame" Content="本机 Malody V 皮肤" ToolTip="从已安装皮肤中选择，另存副本" Style="{StaticResource Quiet}" BorderThickness="1" BorderBrush="#324253" MinHeight="29" FontSize="12" Padding="5,0" Margin="0,6,0,0"/>
                             <TextBlock Text="支持全窗口拖放皮肤包或文件夹" Style="{StaticResource Hint}" FontSize="11" HorizontalAlignment="Center" Margin="0,5,0,0" Foreground="#8895AF" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Border>
@@ -403,7 +407,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Malody V 实时附加功能" FontSize="12.5" FontWeight="DemiBold" Foreground="#C8D3E8" Margin="0,0,0,5"/>
                                         <StackPanel x:Name="VFeatureControls">
-                                            <CheckBox x:Name="Sim" Content="osu! 计分显示" FontSize="13" ToolTip="注入实时 osu!mania Acc / Score / 连击 / 6 档判定（仅作用于 V 输出）"/>
+                                            <CheckBox x:Name="Sim" Content="osu! 计分显示" FontSize="13" ToolTip="在 V 中显示 osu! 分数和准度。默认保留 Malody 连击，隐藏两套判定图。"/>
                                             <CheckBox x:Name="HitBar" Content="实时判定条" FontSize="13" Margin="0,3,0,0" ToolTip="单开时自动切换为 Malody 原生 3 档判定区间"/>
                                             <CheckBox x:Name="AutoHud" Content="自动避开原皮肤 UI" FontSize="13" Margin="0,3,0,0" ToolTip="按皮肤和键数分别排布，保留手动修改的坐标"/>
                                             <TextBlock x:Name="SimSummary" Style="{StaticResource Hint}" FontSize="11.5" Margin="0,5,0,0"/>
@@ -422,7 +426,7 @@
                                 <!-- 高级设置 -->
                                 <Button x:Name="More" Style="{StaticResource Quiet}" Tag="{StaticResource Down}" Padding="0" HorizontalAlignment="Left" Content="高级设置" Margin="0,9,0,0" FontSize="12.5"/>
                                 <StackPanel x:Name="Advanced" Visibility="Collapsed" Margin="0,6,0,2">
-                                    <CheckBox x:Name="Native" Content="优先使用 V 原生音符" FontSize="12.5" ToolTip="仅适用于输出 V，特殊几何可能回退到脚本"/>
+                                    <CheckBox x:Name="Native" Content="斜轨也尝试 V 原生音符" FontSize="12.5" ToolTip="常规直轨自动优先使用 V 原生音符。勾选后还会尝试兼容的斜轨。"/>
                                     <DockPanel Margin="0,8,0,0" x:Name="ThicknessRow">
                                         <ComboBox DockPanel.Dock="Right" x:Name="Thickness" IsEditable="True" Width="84" MinHeight="32" AutomationProperties.Name="3D 厚度补偿百分比"/>
                                         <TextBlock Text="3D 厚度补偿 (%)" Style="{StaticResource Label}" FontSize="12.5" Margin="0"/>
@@ -481,6 +485,7 @@
                                             <CheckBox x:Name="Combo" Content="替换连击" FontSize="12" MinHeight="25" Margin="0,0,8,0" ToolTip="原地替换 Malody 原连击数"/>
                                             <CheckBox x:Name="Card" Content="结算卡片" FontSize="12" MinHeight="25" Margin="6,0,0,0" ToolTip="曲终结算时保留 osu! 成绩卡片"/>
                                         </UniformGrid>
+                                        <CheckBox x:Name="NativeJudge" Content="显示 Malody 原判定图" FontSize="12.5" MinHeight="26" Margin="0,2,0,0" ToolTip="两项都关时隐藏判定图，判定统计仍会记录"/>
                                         <CheckBox x:Name="Judge6" Content="使用六档 osu! 判定图" FontSize="12.5" MinHeight="26" Margin="0,2,0,0"/>
 
                                         <Border x:Name="Judge6Box" Background="{StaticResource Inset}" CornerRadius="9" Padding="9,7,9,8" Margin="0,5,0,2" BorderBrush="#262D3E" BorderThickness="1" Visibility="Collapsed">
@@ -510,6 +515,32 @@
 
                             <!-- Tab 3: HUD 位置与字号微调 -->
                             <StackPanel x:Name="PanelLayout" Visibility="Collapsed">
+                                <Border Padding="12,11" Margin="0,0,0,12" CornerRadius="10" Background="#131E26" BorderBrush="#2A4549" BorderThickness="1">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Button x:Name="TrackReset" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="恢复原轨" FontSize="12" MinHeight="24" Padding="7,0"/>
+                                            <CheckBox x:Name="Tracks" Content="调整直轨" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBlock x:Name="TrackTip" TextWrapping="Wrap" Style="{StaticResource Hint}" Margin="0,7,0,0" FontSize="12"/>
+                                        <StackPanel x:Name="TrackOptions" Visibility="Collapsed">
+                                            <DockPanel Margin="0,12,0,0">
+                                                <TextBlock Text="中心 %" Width="50" VerticalAlignment="Center" Foreground="{StaticResource Dim}"/>
+                                                <TextBox x:Name="TrackCenter" DockPanel.Dock="Right" Width="53" Padding="2,3" MinHeight="29" HorizontalContentAlignment="Center" AutomationProperties.Name="轨道中心百分比"/>
+                                                <Slider x:Name="TrackCenterSlider" Style="{StaticResource MintSlider}" Minimum="0" Maximum="100" Value="50" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="5" Margin="0,0,8,0" VerticalAlignment="Center" AutomationProperties.Name="轨道中心"/>
+                                            </DockPanel>
+                                            <DockPanel Margin="0,8,0,0">
+                                                <TextBlock Text="总宽 %" Width="50" VerticalAlignment="Center" Foreground="{StaticResource Dim}"/>
+                                                <TextBox x:Name="TrackWidth" DockPanel.Dock="Right" Width="53" Padding="2,3" MinHeight="29" HorizontalContentAlignment="Center" AutomationProperties.Name="轨道总宽百分比"/>
+                                                <Slider x:Name="TrackWidthSlider" Style="{StaticResource MintSlider}" Minimum="5" Maximum="100" Value="40" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="5" Margin="0,0,8,0" VerticalAlignment="Center" AutomationProperties.Name="轨道总宽"/>
+                                            </DockPanel>
+                                            <UniformGrid Columns="3" Margin="0,10,0,0">
+                                                <Button x:Name="TrackLeft" Style="{StaticResource Quiet}" Content="靠左" MinHeight="28" Padding="0" FontSize="12"/>
+                                                <Button x:Name="TrackMiddle" Style="{StaticResource Quiet}" Content="居中" MinHeight="28" Padding="0" FontSize="12" Foreground="{StaticResource Mint}" Margin="3,0"/>
+                                                <Button x:Name="TrackRight" Style="{StaticResource Quiet}" Content="靠右" MinHeight="28" Padding="0" FontSize="12"/>
+                                            </UniformGrid>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
                                 <Border x:Name="LayoutEmptyBox" Visibility="Collapsed" Padding="11,10" CornerRadius="10" Background="#121620" BorderBrush="#262D3E" BorderThickness="1">
                                     <StackPanel>
                                         <TextBlock x:Name="LayoutEmptyTitle" Text="尚未开启计分或判定条" FontSize="13.5" FontWeight="DemiBold" Foreground="{StaticResource Lilac}"/>

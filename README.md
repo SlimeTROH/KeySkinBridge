@@ -10,6 +10,13 @@
 
 ---
 
+## 2.1.17 开发版 · 本机皮肤、直轨布局与更新
+
+- 点击「本机 Malody V 皮肤」直接搜索、批量添加已安装的 Key 皮肤。找不到时可手选游戏目录或 skin 文件夹。默认导出到下载目录下的「Malody V 皮肤」，已指定的输出路径优先。原安装文件保持不变。
+- 添加 osu! 计分后，默认隐藏 Malody 和 osu! 判定图，保留 Malody 连击。两套判定图可任选一套开启。普通转换和单开判定条保留原判定。原包已有选项时，可用「读取原布局」沿用之前的选择。
+- 在「布局」页开启「调整直轨」，拖中间移动，拖左右边缘调宽，也能输入中心位置和总宽。仅支持平面直轨，按画面宽度的百分比应用到本批各键数。斜轨或异形皮肤请关闭此项。第三方脚本动态控制的装饰和触区可能有差异。
+- 工作台默认每次启动检查稳定版，支持增量、完整包回退和保留文件名。命令行转换不检查更新。2.1.16 及更早的版本需要手动下载一次。[发布与镜像配置](docs/automatic-updates.md)
+
 ## 2.1.16 Malody V 皮肤选项指南
 
 首次打开转换器时会弹出设置指南。之后可按 F1，点击「Malody V 皮肤选项」再次查看。已读状态按 Windows 用户保存在 `%LOCALAPPDATA%\KeySkinBridge\malody-v-guide.seen`，命令行不会弹窗或写入已读状态。
@@ -60,7 +67,7 @@ V 的缩放需要客户端开放 Unity 脚本接口。4.x 用脚本在常用屏�
 ### 1. 三端双向皮肤转换（3K–10K）
 - **Malody 4.x (`.msz`) ↔ Malody V (`.msp`)**
   - 支持 2D / 3D / 斜轨 / 扇形 / 多方向触区 / 混合触区 / 补间动画 / 图集 / 九宫格切边与音效双向转换。
-  - 支持 4.x 平铺面身随滚动移动，也可选择 **V 原生音符模式**（`--native-notes`）。
+  - 常规直轨自动优先使用 **V 原生音符**。复杂几何、分段贴图等继续使用兼容绘制。勾选高级选项（`--native-notes`）可额外对斜轨尝试原生模式。
   - V → 4.x 自动补偿 4.3.7 拉伸面身 Alpha 二次预乘变暗（$\sqrt{\alpha}$ 补偿）。
 - **osu!mania (`.osk` / `skin.ini`) → Malody 4.x & Malody V**
   - 完整对齐 `ppy/osu` Legacy Mania 坐标系（`480p / 768p / @2x`）、`HitPosition` 底对齐、`-0` 动画优先、`KeysUnderNotes`、`UpsideDown`、`NoteBodyStyle` 与位图计分/血条/打击音效。
@@ -117,6 +124,10 @@ V 的缩放需要客户端开放 Unity 脚本接口。4.x 用脚本在常用屏�
 .\MalodyKeyBridge.exe --convert --to osu --ln-cut 60 --out ".\out" ".\straight.msz"
 .\MalodyKeyBridge.exe --convert --to osu --judge universal --out ".\out" ".\straight.msp"
 
+# 纯直轨的中心和总宽，各为画面宽度的百分比。此例左边界 10%，右边界 60%。
+.\MalodyKeyBridge.exe --convert --to v --track 35,50 --osu-sim --out ".\out" "D:\MalodyV\skin\example"
+# --osu-judge6、--malody-judge 选择判定图；--osu-combo 启用 osu! 连击替换。
+
 # 同版本投机取巧 / 注入 Malody V 实时 osu! 模拟或独立 Malody 实时判定条（不转版本）
 .\MalodyKeyBridge.exe --convert --to lncut --ln-cut 60 --osu-sim --osu-od 8.0 --osu-mode lazer --osu-judge6 --out ".\out" ".\skin.msp"
 .\MalodyKeyBridge.exe --convert --to lncut --hitbar --out ".\out" ".\skin.msp"
@@ -166,6 +177,7 @@ KeySkinBridge/
 
 ## 技术文档与发布记录
 
+- [2.1.17 本机皮肤、直轨布局与增量更新（未发布）](docs/release-2.1.17.md)
 - [2.1.16 Malody V 皮肤选项指南](docs/release-2.1.16.md)
 - [2.1.15 图片格式兼容](docs/release-2.1.15.md)
 - [2.1.14 提前松手后的长条显示](docs/release-2.1.14.md)

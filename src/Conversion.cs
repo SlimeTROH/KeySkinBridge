@@ -60,13 +60,22 @@ namespace KeySkin
                 (source == SkinFormat.Malody4 && target != ConvertTarget.OsuMania && !nativeNotes ? 1 : 0);
 
         internal static bool FromV(string input) => DetectFormat(input)==SkinFormat.MalodyV;
-        public static Result Convert(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,bool? reverse=null,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null,TopCover cover=null)
+        public static Result Convert(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,bool? reverse=null,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null,TopCover cover=null,TrackLayout tracks=null)
         {
             var target=reverse.HasValue?(reverse.Value?ConvertTarget.Malody4:ConvertTarget.MalodyV):ConvertTarget.Auto;
-            return Convert(input,output,target,log,compensation,sourceAspectRatio,stockPath,nativeNotes,judgeMode,lnCutPx,osuSim,hands,cover);
+            return Convert(input,output,target,log,compensation,sourceAspectRatio,stockPath,nativeNotes,judgeMode,lnCutPx,osuSim,hands,cover,tracks);
         }
-        public static Result Convert(string input,string output,ConvertTarget target,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null,TopCover cover=null)
+        public static Result Convert(string input,string output,ConvertTarget target,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,JudgeMode judgeMode=JudgeMode.AutoDerive,double? lnCutPx=null,OsuSimOptions osuSim=null,int? hands=null,TopCover cover=null,TrackLayout tracks=null)
         {
+            if(tracks!=null)
+            {
+                log("  直轨布局   ·   "+tracks.Label);
+                var src=DetectFormat(input);
+                if((src==SkinFormat.OsuMania && target==ConvertTarget.OsuMania) ||
+                    (src==SkinFormat.MalodyV && target==ConvertTarget.MalodyV)) target=ConvertTarget.LnCutOnly;
+                if(src==SkinFormat.Malody4 && (target==ConvertTarget.Malody4 || target==ConvertTarget.LnCutOnly))
+                    return SmallHands.Legacy(input,output,log,sourceAspectRatio,hands??100,stockPath,cover:cover,keepScale:!hands.HasValue,tracks:tracks);
+            }
             if(hands.HasValue || cover!=null)
             {
                 if(hands<SmallHands.MinimumPercent || hands>100) throw new ArgumentOutOfRangeException(nameof(hands));
@@ -78,26 +87,28 @@ namespace KeySkin
                     return SmallHands.Legacy(input,output,log,sourceAspectRatio,hands??100,stockPath,cover:cover,keepScale:!hands.HasValue);
                 if(hands.HasValue) log("  小手手模式   ·   "+hands+"%   ·   "+(hands<100?"等比居中":"原尺寸"));
             }
+            if(target==ConvertTarget.MalodyV && (osuSim?.HasAnyOutput==true || lnCutPx.HasValue) && DetectFormat(input)==SkinFormat.MalodyV)
+                target=ConvertTarget.LnCutOnly;
             if(target==ConvertTarget.LnCutOnly)
-                return LnCutAdjust.Adjust(input,output,log,lnCutPx,sourceAspectRatio,stockPath,osuSim,hands,cover);
+                return LnCutAdjust.Adjust(input,output,log,lnCutPx,sourceAspectRatio,stockPath,osuSim,hands,cover,tracks);
             var format=DetectFormat(input);
             if(target==ConvertTarget.MalodyBoth && format!=SkinFormat.OsuMania)
                 throw new InvalidDataException("双版本输出仅适用于 osu!mania 输入。混合队列请选择自动匹配。");
             if(target==ConvertTarget.OsuMania)
-                return MalodyToOsu.Convert(input,output,log,sourceAspectRatio,compensation,stockPath,judgeMode,lnCutPx);
+                return MalodyToOsu.Convert(input,output,log,sourceAspectRatio,compensation,stockPath,judgeMode,lnCutPx,tracks);
             if(format==SkinFormat.OsuMania)
-                return OsuToMalody.Convert(input,output,target,log,compensation,sourceAspectRatio,nativeNotes,judgeMode,lnCutPx,osuSim,hands,cover);
+                return OsuToMalody.Convert(input,output,target,log,compensation,sourceAspectRatio,nativeNotes,judgeMode,lnCutPx,osuSim,hands,cover,tracks);
             if(format==SkinFormat.MalodyV)
             {
                 if(target==ConvertTarget.MalodyV)
                     throw new InvalidDataException("当前输入已是 Malody V 皮肤，请选择转为 Malody 4.x 或 osu!mania（或使用「同版本投机取巧 / V附加功能」模式）。");
-                return ReverseSkin.ConvertPackage(input,output,log,sourceAspectRatio,compensation,lnCutPx,hands,cover);
+                return ReverseSkin.ConvertPackage(input,output,log,sourceAspectRatio,compensation,lnCutPx,hands,cover,tracks);
             }
             if(target==ConvertTarget.Malody4)
                 throw new InvalidDataException("当前输入已是 Malody 4.x 皮肤，请选择转为 Malody V 或 osu!mania。");
-            return Convert4xToV(input,output,log,compensation,sourceAspectRatio,stockPath,nativeNotes,lnCutPx:lnCutPx,osuSim:osuSim,hands:hands,cover:cover);
+            return Convert4xToV(input,output,log,compensation,sourceAspectRatio,stockPath,nativeNotes,lnCutPx:lnCutPx,osuSim:osuSim,hands:hands,cover:cover,tracks:tracks);
         }
-        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,Dictionary<int,OsuAnim[]> judgeSets=null,JudgeMode judgeMode=JudgeMode.AutoDerive,int? hands=null,TopCover cover=null)
+        internal static Result Convert4xToV(string input,string output,Action<string> log,double compensation=1,double sourceAspectRatio=16d/9,string stockPath=null,bool nativeNotes=false,string customTitle=null,string customStem=null,double? lnCutPx=null,OsuSimOptions osuSim=null,Dictionary<int,OsuAnim[]> judgeSets=null,JudgeMode judgeMode=JudgeMode.AutoDerive,int? hands=null,TopCover cover=null,TrackLayout tracks=null)
         {
             var result=new Result();
             output=Path.GetFullPath(output);
@@ -117,7 +128,9 @@ namespace KeySkin
                     int k=entry.Key;
                     try
                     {
-                        var doc=new Mui(archive,SmallHands.Original(archive,entry.Value),k,sourceAspectRatio);
+                        var entryPath=SmallHands.Original(archive,entry.Value);
+                        var placement=tracks??(entryPath==entry.Value?null:TrackLayout.FromLegacy(archive.Text(entry.Value)));
+                        var doc=new Mui(archive,entryPath,k,sourceAspectRatio);
                         if(k==3) doc.Warn("3K 适用于 3K osu!mania 谱面。V 若未设置 3K 键盘绑定，皮肤在这局内使用 F、空格、J。");
                         var infoPath=archive.Closest("preview.json",entry.Value);
                         Dictionary<string,object> info;
@@ -136,6 +149,8 @@ namespace KeySkin
                         tmp=Path.Combine(output,".keyskin-"+Guid.NewGuid().ToString("N")+".tmp");
                         using(var pictures=new Images(archive,doc))
                         {
+                            var transform=placement?.Legacy(doc,pictures,k);
+                            skin.TrackEdit=transform!=null;
                             new Translate(doc,pictures,skin).Run();
                             double srcCut=skin.DetectedSourceLnCut>0.5?skin.DetectedSourceLnCut:doc.DeclaredLnCutPx;
                             double effCut=lnCutPx.HasValue?Math.Max(0,Math.Min(300,lnCutPx.Value)):srcCut;
@@ -154,7 +169,7 @@ namespace KeySkin
                             }
                             OsuAnim[] sourceGrades=null;
                             judgeSets?.TryGetValue(k,out sourceGrades);
-                            var fitted=osuSim?.AutoLayout==true ? HudLayout.FromMui(doc).Fit(osuSim) : osuSim;
+                            var fitted=osuSim?.AutoLayout==true ? HudLayout.FromMui(doc).Fit(osuSim,placement) : osuSim;
                             var osuSimAssets=OsuSim.AttachToSkin(skin,fitted,sourceGrades,judgeMode,doc.Warn);
                             if(osuSim!=null && osuSim.HasAnyOutput)
                                 doc.Warn("已启用 Malody V 实时 osu! 模拟（与原 Acc/Score 同步显示 · 自动识别 Turbo 尾判 · 已自动写入游戏内皮肤变量）。");
@@ -174,17 +189,23 @@ namespace KeySkin
                                     osuSimAssets[TopCover.File]=cover.Texture();
                                 }
                             }
+                            if(placement!=null) {skin.Title+=" ["+placement.Label+"]";filename+=" ["+placement.Label+"]";}
                             var layout=skin.Encode();
+                            byte[] encoded=layout.ToArray();
+                            string script=skin.UsesScript?skin.CreateScript():"";
+                            if(placement!=null)encoded=LnCutAdjust.PlaceTracks(encoded,ref script,placement,sourceAspectRatio,k,transform);
+                            // The viewport must be built last from final screen and touch widths.
+                            if(hands<100)script=SmallHands.Install(script,new VMsg(encoded),hands.Value,sourceAspectRatio,k);
                             var used=pictures.Used.Where(pic=>pic.File==skin.Cover ||
                                 layout.UsesImage(pic.File) || skin.UsesScriptImage(pic.File)).ToList();
                             using(var fs=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                             using(var zip=new ZipArchive(fs,ZipArchiveMode.Create))
                             {
-                                Write(zip,"info.asm",layout.ToArray());
+                                Write(zip,"info.asm",encoded);
                                 var index=new {title=skin.Title,desc=skin.Description,cover=skin.Cover,creator=skin.Creator,
                                     version=Skin.Minimum,mode=0,key=k,feature=skin.Feature};
                                 Write(zip,"info.json",Utf8.GetBytes(new JavaScriptSerializer().Serialize(index)));
-                                if(skin.UsesScript) Write(zip,Skin.ScriptName,Utf8.GetBytes(skin.CreateScript()));
+                                if(skin.UsesScript) Write(zip,Skin.ScriptName,Utf8.GetBytes(script));
                                 foreach(var media in sounds.Concat(doc.Videos))
                                     using(var payload=zip.CreateEntry(media.Value,CompressionLevel.NoCompression).Open())
                                         archive.CopyTo(media.Key,payload);

@@ -103,11 +103,12 @@ namespace KeySkin
             if(i==3) b.Bottom-=6*Math.Max(2.2,1.38*size);
             return b;
         }
-        internal OsuSimOptions Fit(OsuSimOptions settings)
+        internal OsuSimOptions Fit(OsuSimOptions settings,TrackLayout tracks=null)
         {
             if(settings==null || !settings.AutoLayout || !settings.HasAnyOutput || settings.Pinned==31) return settings;
             var result=settings.Clone();
             var blocks=new List<Box>(reserved);
+            var lanes=tracks==null?default(Box):new Box(tracks.Center,50,tracks.Width,100,4);
             var enabled=new[]{result.Enabled,result.Enabled,result.Enabled && result.ShowRatio,
                 result.Enabled && result.ShowJudgeCounts,result.ShowHitBar};
             bool Fixed(int i)=>(settings.Pinned&(1<<i))!=0;
@@ -134,6 +135,7 @@ namespace KeySkin
                     double cost=Math.Abs(y-aimY)+Math.Abs(x-aimX)*(bar?2.7:.6);
                     if(cost>=best) return;
                     var b=Widget(i,x,y,v[2]);
+                    if(!bar && tracks!=null) cost+=100*b.Cost(lanes);
                     foreach(var other in blocks)
                     {
                         cost+=100*b.Cost(other);
@@ -146,7 +148,13 @@ namespace KeySkin
                 {
                     // Candidate positions abut the actual obstacles. No screen grid
                     // or fixed set of three offsets, even for an unusually large HUD.
-                    foreach(double x in new[]{aimX,96.5,2-shape.Left,50d})
+                    var candidates=new List<double>{aimX,96.5,2-shape.Left,50d};
+                    if(!bar && tracks!=null)
+                    {
+                        candidates.Add(lanes.Left-1.5-shape.Right);
+                        candidates.Add(lanes.Right+1.5-shape.Left);
+                    }
+                    foreach(double x in candidates)
                     {
                         Try(x,aimY);
                         foreach(var b in blocks)

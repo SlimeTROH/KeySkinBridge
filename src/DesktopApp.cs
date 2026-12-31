@@ -36,20 +36,22 @@ namespace KeySkin
                 var area = SystemParameters.WorkArea;
                 var window = new Window
                 {
-                    Content = studio.Root, Title = "KeySkinBridge v2.1.16   ·   Key 皮肤转换器",
+                    Content = studio.Root, Title = "KeySkinBridge v"+UpdateClient.Current+"   ·   Key 皮肤转换器",
                     Background = (Brush)app.Resources["Canvas"], WindowStartupLocation = WindowStartupLocation.CenterScreen,
                     Width = Math.Min(1220,area.Width), Height = Math.Min(776,area.Height),
                     MinWidth = Math.Min(900,area.Width), MinHeight = Math.Min(560,area.Height)
                 };
                 UseDarkTitleBar(window);
+                var updates=new UpdateDialog(window,studio);
                 async void OnFirstFrame(object sender, EventArgs args)
                 {
                     window.ContentRendered -= OnFirstFrame;
+                    updates.Start();
                     SkinGuide.ShowOnce(window);
                     if (files.Length != 0) await studio.Add(files);
                 }
                 window.ContentRendered += OnFirstFrame;
-                window.Closing += (s,e) => { if (studio.IsConverting) { e.Cancel = true; studio.Stop(true); } };
+                window.Closing += (s,e) => { if (studio.IsConverting) { e.Cancel = true; studio.Stop(true); } else updates.BeforeClose(); };
                 return app.Run(window);
             }
             catch(Exception ex)

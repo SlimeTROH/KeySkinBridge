@@ -65,6 +65,10 @@ with tempfile.TemporaryDirectory() as d:
         images = msg(fallback[9][0])[1]
         assert len(images)==4
         for raw, idx in zip(images,(1,3,4,6)):
+            image = msg(raw)
+            assert image[3]==[1] and image[12]==[idx]
+            assert image[11][0]+str(idx).encode()+b".png"==image[1][0]
+            assert image[1][0].decode() in z.namelist()
             node, = [m for m in mods if name(m)==f"kb_osu_j{idx}"]
             for field in (6,7):
                 assert msg(raw)[field]==msg(node[7][0])[field]

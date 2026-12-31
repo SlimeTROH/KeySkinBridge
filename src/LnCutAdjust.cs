@@ -56,14 +56,14 @@ namespace KeySkin
         }
 
         public static Conversion.Result Adjust(string input, string output, Action<string> log,
-            double? targetCutPx, double aspect = 16d / 9, string stockPath = null, OsuSimOptions osuSim = null, int? hands=null, TopCover cover=null)
+            double? targetCutPx, double aspect = 16d / 9, string stockPath = null, OsuSimOptions osuSim = null, int? hands=null, TopCover cover=null, TrackLayout tracks=null)
         {
             double cut = Clamp(targetCutPx ?? 60, 0, 300);
             var format = Conversion.DetectFormat(input);
             switch (format)
             {
-                case SkinFormat.OsuMania: return AdjustOsu(input, output, log, cut);
-                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, !targetCutPx.HasValue && (hands.HasValue || cover!=null || osuSim?.HasAnyOutput == true) ? (double?)null : cut, osuSim, aspect, hands, cover);
+                case SkinFormat.OsuMania: return AdjustOsu(input, output, log, cut,tracks,aspect,targetCutPx.HasValue || tracks==null);
+                case SkinFormat.MalodyV:  return AdjustMalodyV(input, output, log, !targetCutPx.HasValue && (hands.HasValue || tracks!=null || cover!=null || osuSim?.HasAnyOutput == true) ? (double?)null : cut, osuSim, aspect, hands, cover,tracks);
                 default:
                     throw new InvalidDataException("Malody 4.x（4.3.7）引擎底层不支持无副作用的固定像素面尾缩短（裁剪拉伸会导致半空出现与变形，固定面尾黑遮罩会在高密短面条下遮挡面头与下方音符）；同版本投机取巧调整仅支持 osu!mania（.osk）与 Malody V（.msp）。如需在 Malody 中使用投机取巧，请选择「转为 Malody V」。");
             }
@@ -72,7 +72,7 @@ namespace KeySkin
         // =========================================================================
         // 1. osu!mania -> osu!mania (.osk)
         // =========================================================================
-        static Conversion.Result AdjustOsu(string input, string output, Action<string> log, double targetCut)
+        static Conversion.Result AdjustOsu(string input, string output, Action<string> log, double targetCut,TrackLayout tracks,double aspect,bool editCut)
         {
             string sourcePath = ResolveSourcePath(input);
             string outDir = Path.GetFullPath(output);
@@ -109,6 +109,12 @@ namespace KeySkin
                     bool anyChangedInSec = false;
                     bool secStyle1 = false;
 
+                    if(tracks!=null)
+                    {
+                        tracks.Osu(m,aspect,secMap);
+                        sectionUpdates[k]=secMap;
+                    }
+                    if(!editCut) continue;
                     for (int i = 0; i < k; i++)
                     {
                         string sym = m.FallbackSymbol(i);
@@ -206,7 +212,7 @@ namespace KeySkin
 
                 if (needBlank) overrides["_blank.png"] = OsuSkin.MakeTransparentPng();
 
-                string newTitle = ApplyLnSuffix(osu.Name, targetCut);
+                string newTitle = (editCut?ApplyLnSuffix(osu.Name, targetCut):osu.Name)+(tracks==null?"":" ["+tracks.Label+"]");
                 string patchedIni = PatchOsuSkinIni(iniText, newTitle, osu.Author, sectionUpdates);
                 overrides["skin.ini"] = Utf8.GetBytes(patchedIni);
 
@@ -254,7 +260,8 @@ namespace KeySkin
                     string target = Conversion.Commit(tmp, outDir, stem, ".osk");
                     result.Files.Add(target);
                     log(Program.InputName(sourcePath) + "   ·   osu!mania 同版本投机取巧调整   ·   " + string.Join(" / ", osu.Mania.Keys.Select(k => k + "K")));
-                    if (maxDetectedCut > 0.5)
+                    if (!editCut) log("     · "+tracks.Label+"，保留原面尾设置。");
+                    else if (maxDetectedCut > 0.5)
                         log("     · 检测到原皮肤自带投机取巧（约 " + Num(maxDetectedCut) + " px），已按绝对值调整为 " + Num(targetCut) + " px（未叠加）。");
                     else if (targetCut > 0.5)
                         log("     · 已生成 Percy LN（精确缩短面尾 " + Num(targetCut) + " px" + (anyTailPreserved ? "，已保留面尾形状" : "") + "）。");
@@ -530,7 +537,7 @@ namespace KeySkin
         // =========================================================================
         // 2. Malody V -> Malody V (.msp)
         // =========================================================================
-        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double? requestedCut, OsuSimOptions osuSim, double aspect, int? hands, TopCover cover)
+        static Conversion.Result AdjustMalodyV(string input, string output, Action<string> log, double? requestedCut, OsuSimOptions osuSim, double aspect, int? hands, TopCover cover, TrackLayout tracks)
         {
             string sourcePath = ResolveSourcePath(input);
             string outDir = Path.GetFullPath(output);
@@ -551,7 +558,7 @@ namespace KeySkin
                     try
                     {
                         AdjustVEntry(archive, entry, groups[Archive.Dir(entry)], label, fallbackName,
-                            outDir, log, requestedCut, osuSim, aspect, result, hands, cover);
+                            outDir, log, requestedCut, osuSim, aspect, result, hands, cover,tracks);
                     }
                     catch (Exception ex) when (entries.Length>1 && !(ex is OutOfMemoryException))
                     {
@@ -565,7 +572,7 @@ namespace KeySkin
 
         static void AdjustVEntry(Archive archive, string asmPath, List<string> files, string entryLabel,
             string fallbackName, string outDir, Action<string> log, double? requestedCut,
-            OsuSimOptions osuSim, double aspect, Conversion.Result result, int? hands, TopCover cover)
+            OsuSimOptions osuSim, double aspect, Conversion.Result result, int? hands, TopCover cover, TrackLayout tracks)
         {
             bool osuSimOn = osuSim != null && osuSim.HasAnyOutput;
             string rootDir = Archive.Dir(asmPath);
@@ -642,7 +649,7 @@ namespace KeySkin
             string finalLua;
             bool enableScript = targetCut > 0.5 || osuSimOn || !string.IsNullOrEmpty(existingScriptRel);
 
-            if((hands.HasValue || cover!=null) && !requestedCut.HasValue && !osuSimOn) finalLua=baseLua;
+            if((hands.HasValue || cover!=null || tracks!=null) && !requestedCut.HasValue && !osuSimOn) finalLua=baseLua;
             else if (cutMatch.Success)
             {
                 finalLua = Regex.Replace(baseLua,
@@ -675,7 +682,7 @@ namespace KeySkin
                 double cx=50,cy=45;
                 if (panels.Count==1) OsuSim.JudgeCenter(panels[0],aspect,out cx,out cy);
                 extraAssets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-                var fitted=osuSim.AutoLayout?HudLayout.FromV(skin,viewAspect).Fit(osuSim):osuSim;
+                var fitted=osuSim.AutoLayout?HudLayout.FromV(skin,viewAspect).Fit(osuSim,tracks??SavedTrack(baseLua)):osuSim;
                 extraMods = OsuSim.BuildModules(fitted,targetCut,grades,extraAssets,Mui.Height*viewAspect,
                     cx,cy);
                 bool needsFallback = panels.Count == 0 && !skin.Ints(2).Contains(8) && osuSim.Enabled;
@@ -707,6 +714,12 @@ namespace KeySkin
 
             if(hands<100) enableScript=true;
             if(priorHands && hands==100 && string.IsNullOrWhiteSpace(finalLua)) enableScript=false;
+            if(tracks!=null)
+            {
+                enableScript=true;
+                newTitle=Regex.Replace(newTitle,@"\s*\[轨心 [0-9.]+% · 轨宽 [0-9.]+%\]","")+" ["+tracks.Label+"]";
+                asmBytes=PlaceTracks(asmBytes,ref finalLua,tracks,viewAspect,keys);
+            }
             int existingFeature = meta.I(25, 1);
             if(priorHands && !enableScript) existingFeature &= ~2;
             int newFeature = enableScript ? (existingFeature | 2) : existingFeature;

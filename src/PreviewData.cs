@@ -16,6 +16,8 @@ namespace KeySkin
         public PreviewRole Role;
         public int Order;
         public double X, Y, W, H;       // normalized 0..1 screen coords (center X, center Y, width, height)
+        internal string ModuleName;
+        internal bool Plane;
         public double Rotate;           // degrees
         public double Alpha = 1.0;      // 0..1
         public bool FlipX, FlipY;
@@ -106,7 +108,12 @@ namespace KeySkin
         public double GradeX = 0.5, GradeY = 0.45, GradeWidth, GradeHeight;
         public double ComboX = 0.5, ComboY = 0.58;
         public OsuAnim[] SourceGrades;
-        public bool Demo, UnlockedTrack;
+        public bool Demo, UnlockedTrack, NonVertical;
+        internal bool CanMoveTrack=>!NonVertical && TrackLayout.Straight(Lanes);
+        internal TrackLayout SavedTrack;
+        internal bool NeedsPlacement;
+        internal double Span=>Lanes.Length<2?TrackRightX-TrackLeftX:
+            TrackLayout.Extent(Lanes.Select(l=>l.X).ToArray(),Lanes[0].W,Lanes[Keys-1].W,TrackLeftX,TrackRightX,out _);
         public bool CustomTrackBackdrop;
         public bool KeysUnderNotes;
         public readonly List<double[]> OriginalHud = new List<double[]>();
@@ -246,6 +253,8 @@ namespace KeySkin
                     result = new PreviewData(k) { Modes = modes.Keys.ToArray(), DetectedCut = doc.DeclaredLnCutPx };
                     using (var images = new Images(ar, doc)) result.ReadLegacy(doc, images);
                     result.Hud=HudLayout.FromMui(doc);
+                    result.SavedTrack=TrackLayout.FromLegacy(ar.Text(modes[k]));
+                    result.NeedsPlacement=result.SavedTrack!=null;
                 }
                 else if (job.Format == SkinFormat.MalodyV)
                 {
@@ -318,13 +327,30 @@ namespace KeySkin
             for (int i = 0; i < Keys; i++)
             {
                 var lane = Lanes[i];
-                if (!doc.Parts.TryGetValue("note-" + (i + 1), out var p)) continue;
+                if (!doc.Parts.TryGetValue("note-" + (i + 1), out var p) || !p.Props.ContainsKey("pos") || !p.Props.ContainsKey("pos2"))
+                {NonVertical=true; continue;}
+                if(doc.ThreeD || Math.Abs(doc.Number(p,"rotate",0))%360>1) NonVertical=true;
                 noteZ = (int)doc.Number(p, "zindex", 10);
                 double x = doc.Coord(p, "pos2", true, lane.X * 1280), y = doc.Coord(p, "pos2", false, 100);
                 double w = doc.Coord(p, "size2", true, doc.Coord(p, "size", true, lane.W * 1280));
                 double h = doc.Coord(p, "size2", false, doc.Coord(p, "size", false, 40));
-                lane.Project(camera, x, y, w, h, doc.Coord(p, "pos", true, x), doc.Coord(p, "pos", false, 720),
-                    doc.Coord(p, "size", true, w), doc.Coord(p, "size", false, h));
+                double fx=doc.Coord(p,"pos",true,x),fy=doc.Coord(p,"pos",false,720);
+                double fw=doc.Coord(p,"size",true,w),fh=doc.Coord(p,"size",false,h);
+                if(!doc.ThreeD)
+                {
+                    var tex=images.Texture(p,"tex");
+                    int anchor=p.Props.ContainsKey("anchor")?doc.GridAnchor(p):4;
+                    double ax=(anchor%3)*.5,ay=1-(anchor/3)*.5;
+                    if(tex!=null && Mui.PixelAnchor(p,out var px,out var py))
+                    { ax=px/(double)tex.Width;ay=py/(double)tex.Height; }
+                    if(tex!=null && !p.Props.ContainsKey("size"))
+                    {
+                        fw=tex.Width*1280/doc.SourceWidth;fh=tex.Height;
+                        if(!p.Props.ContainsKey("size2")) {w=fw;h=fh;}
+                    }
+                    x+=(.5-ax)*w;y+=(.5-ay)*h;fx+=(.5-ax)*fw;fy+=(.5-ay)*fh;
+                }
+                lane.Project(camera,x,y,w,h,fx,fy,fw,fh);
                 lane.Tap = Pic(p, "tex");
                 lane.Head = Pic(p, "tex5") ?? lane.Tap;
                 lane.Body = Pic(p, "tex2");
@@ -468,7 +494,7 @@ namespace KeySkin
                 Elements.Add(new PreviewElement
                 {
                     Layer = layer,
-                    Role = elemRole,
+                    Role = elemRole, ModuleName=nm,
                     Order = order,
                     X = pcx, Y = pcy, W = pw, H = ph,
                     Image = img,
@@ -516,6 +542,7 @@ namespace KeySkin
         void ReadMania(OsuSkin osu, OsuManiaSection m, double aspect)
         {
             double width = 720 * aspect;
+            NonVertical=m.SplitStages;
             var layout = OsuToMalody.Layout(osu, m, width);
             bool animated = false;
             KeysUnderNotes = m.KeysUnderNotes;
@@ -934,6 +961,8 @@ namespace KeySkin
                 data.GradeY = cy / 100;
             }
             if (cut >= 0) data.DetectedCut = cut;
+            data.NonVertical=skin.ThreeD || skin.KeyMeta.I(3)!=0;
+            data.SavedTrack=skin.Placement;
             skin.FillPreview(data);
             return data;
         }
@@ -978,15 +1007,16 @@ namespace KeySkin
                 lane.Tiled = NoteRow(tiles, n) == "true" || body != null && body[0] >= 3;
                 var p = i < paths.Length ? NoteNumbers(paths[i], 10) : null;
                 if (p != null)
-                    lane.Project(cam, p[0] * 1280, p[1] * 720, p[4] * 1280, p[5] * 720, p[2] * 1280, p[3] * 720, p[6] * 1280, p[7] * 720);
+                    lane.Project(cam, (p[0]+p[8]*p[4])*1280,(p[1]+p[9]*p[5])*720,p[4]*1280,p[5]*720,(p[2]+p[8]*p[6])*1280,(p[3]+p[9]*p[7])*720,p[6]*1280,p[7]*720);
                 else
                 {
                     double offset = n - (Keys + 1) * .5;
                     lane.W = NoteTrackWidth(JudgeY) / Width;
                     lane.TopW = NoteTrackWidth(720) / Width;
                     lane.Y = JudgeY / 720;
-                    lane.X = .5 + offset * lane.W;
-                    lane.TopX = .5 + offset * lane.TopW;
+                    double center=TrackOrigin/Width;
+                    lane.X = center + offset * lane.W;
+                    lane.TopX = center + offset * lane.TopW;
                     double mult = NoteMultiplier(tap ?? hold.FirstOrDefault());
                     lane.H = cam.SpriteHeight(cam.UnprojectY(JudgeY), NotePlaneHeight(JudgeY, mult), .5) / 720;
                     lane.TopH = cam.SpriteHeight(cam.UnprojectY(720), NotePlaneHeight(720, mult), .5) / 720;
@@ -1212,7 +1242,7 @@ namespace KeySkin
                 preview.Elements.Add(new PreviewElement
                 {
                     Layer = layer,
-                    Role = mRole,
+                    Role = mRole, ModuleName=name, Plane=TrackLayer(layerNum),
                     Order = seqOrder,
                     X = mcx / Width, Y = mcy / 720, W = mbox[2] / Width, H = mbox[3] / 720,
                     Image = sprite,

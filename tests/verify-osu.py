@@ -825,7 +825,10 @@ def main():
             with zipfile.ZipFile(vp) as z:
                 lua = z.read("key-skin.lua").decode("utf-8")
                 m_cut = re.search(r"(?m)^\s*local\s+lnCutPx\s*=\s*([0-9.]+)", lua)
-                assert m_cut and abs(float(m_cut.group(1)) - ov) <= 0.5, f"expected override {ov}, got {m_cut}"
+                if ov==0 and "PlayNoteKeySkin in charge" in lua:
+                    assert not m_cut and "installKeyBridgeLnCut" not in lua, "zero cut should leave native holds alone"
+                else:
+                    assert m_cut and abs(float(m_cut.group(1)) - ov) <= 0.5, f"expected override {ov}, got {m_cut}"
                 if extra:
                     assert "xlua.load_assembly('Assembly-CSharp')" in lua, "NativeLayout missing Assembly-CSharp load"
 

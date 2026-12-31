@@ -26,7 +26,7 @@ namespace KeySkin
             return original;
         }
 
-        internal static Conversion.Result Legacy(string input,string output,Action<string> log,double aspect,int pct,string stock,string stem=null,TopCover cover=null,bool keepScale=false)
+        internal static Conversion.Result Legacy(string input,string output,Action<string> log,double aspect,int pct,string stock,string stem=null,TopCover cover=null,bool keepScale=false,TrackLayout tracks=null)
         {
             var result=new Conversion.Result();
             output=Path.GetFullPath(output);
@@ -40,9 +40,13 @@ namespace KeySkin
                     var entries=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
                     var skip=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     var meta=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    int requestedPercent=pct;
+                    var requestedCover=cover;
                     foreach(var pair in modes)
                     {
                         int k=pair.Key;
+                        pct=requestedPercent;cover=requestedCover;
+                        var track=tracks??TrackLayout.FromLegacy(archive.Text(pair.Value));
                         string dir=Archive.Dir(pair.Value),orig=Original(archive,pair.Value);
                         string entry=Archive.Resolve(dir,"script-key-"+k+"K.mui");
                         string info=archive.Closest("preview.json",pair.Value);
@@ -67,7 +71,7 @@ namespace KeySkin
                         if(cover!=null && cover.Opacity>0)
                             entries[Archive.Resolve(dir,TopCover.File)]=cover.Texture();
                         if(cover?.Opacity==0) skip.Add(Archive.Resolve(dir,TopCover.File));
-                        if(pct==100 && !(cover!=null && cover.Opacity>0))
+                        if(pct==100 && track==null && !(cover!=null && cover.Opacity>0))
                         {
                             entries[entry]=Utf8.GetBytes(archive.Text(orig));
                             continue;
@@ -78,7 +82,8 @@ namespace KeySkin
                         var head=new StringBuilder().AppendLine(Header+pct+"%").AppendLine("@include "+id+".mui");
                         if(cover!=null && cover.Opacity>0)
                             head.AppendLine("# KeyBridge-Sudden "+string.Join(",",cover.Height,cover.Width,cover.Fade,cover.Opacity,cover.X,cover.Y));
-                        if(pct==100)
+                        if(track!=null)head.AppendLine("# KeyBridge-Track "+Num(track.Center)+","+Num(track.Width));
+                        if(pct==100 && track==null)
                         {
                             head.AppendLine("@unit 720").AppendLine(CoverNode(Num(cover.Left)+"%,"+Num(100-cover.Top)+"%",
                                 cover.Width+"%,"+cover.Height+"%"));
@@ -86,7 +91,7 @@ namespace KeySkin
                             log("  "+k+"K   ·   上隐 "+cover.Height+"%");
                             continue;
                         }
-                        if(!doc.Parts.ContainsKey("progress"))
+                        if(pct<100 && !doc.Parts.ContainsKey("progress"))
                             entries[Archive.Resolve(dir,id+"-progress.png")]=OsuSkin.MakeSolidPng(8,4,new OsuColor(255,255,255,210));
                         using(var images=new Images(archive,doc))
                         {
@@ -95,6 +100,17 @@ namespace KeySkin
                                 if(pic==null && p.Props.ContainsKey("frame")) pic=images.Frames(p,"frame",true)?.Items.FirstOrDefault();
                                 return pic==null?0:(h?pic.LogicalWidth:pic.LogicalHeight);
                             };
+                            var map=track?.Legacy(doc,images,k);
+                            if(map!=null)
+                            {
+                                log("  "+k+"K   ·   "+track.Label);
+                                if(pct==100)
+                                {
+                                    head.Append(new LegacyView(doc,k,1,0,aspect,true,map).Build(id,cover));
+                                    entries[entry]=Utf8.GetBytes(head.ToString());
+                                    continue;
+                                }
+                            }
                             // A perpendicular plane is linear. For a tilted plane
                             // interpolate its inverse projection between common screen ratios.
                             double prev=0;
@@ -106,7 +122,7 @@ namespace KeySkin
                                 double end=wide?aspect:stops[i];
                                 string path=id+"-view-"+i+".mui";
                                 head.AppendLine("@includex "+(wide?"":"<"+Num(end)+" ")+path);
-                                entries[Archive.Resolve(dir,path)]=Utf8.GetBytes(new LegacyView(doc,k,pct/100d,prev,end,wide).Build(id,cover));
+                                entries[Archive.Resolve(dir,path)]=Utf8.GetBytes(new LegacyView(doc,k,pct/100d,prev,end,wide,map).Build(id,cover));
                                 prev=end;
                             }
                         }
@@ -149,9 +165,11 @@ namespace KeySkin
             readonly double ratio,lo,hi,width;
             readonly bool wide;
             readonly LegacyCamera cam;
+            readonly TrackLayout.Map map;
             readonly StringBuilder code=new StringBuilder("@unit 720\r\n");
-            internal LegacyView(Mui d,int count,double scale,double a,double b,bool isWide)
+            internal LegacyView(Mui d,int count,double scale,double a,double b,bool isWide,TrackLayout.Map placement=null)
             {
+                map=placement;
                 doc=d;keys=count;ratio=scale;lo=a;hi=b;wide=isWide;width=d.SourceWidth;
                 cam=new LegacyCamera(d.Angle);
             }
@@ -175,6 +193,13 @@ namespace KeySkin
             void Touch(Part p)
             {
                 code.AppendLine("touch");
+                if(map!=null && (p==null || !p.Props.Keys.Any(s=>s.StartsWith("rect") || s.StartsWith("array"))))
+                {
+                    Row("type","1");
+                    for(int i=0;i<keys;i++)
+                        Row("rect"+(i+1),Pos(width*(map.Boundary(i,keys)-.5))+","+Pos(-360)+","+Len(width*(map.Boundary(i+1,keys)-map.Boundary(i,keys)))+","+Len(720));
+                    return;
+                }
                 if(p==null || !p.Props.Keys.Any(s=>s.StartsWith("rect") || s.StartsWith("array")))
                 {
                     Row("type","1");
@@ -193,6 +218,17 @@ namespace KeySkin
                     {
                         bool x=(j-start)%2==0;
                         double val=Measure.Eval(args[j],720/v.Unit,x?v.BasisW:v.BasisH,width);
+                        if(map!=null && x)
+                        {
+                            if(shape==2) throw new InvalidDataException("圆形触区不适用于横向直轨调整。");
+                            if(shape==1)
+                            {
+                                int k=int.TryParse(Regex.Match(e.Key,@"\d+$").Value,out var number)?number:1;
+                                double l=map.Boundary(k-1,keys);
+                                val=width*(j==start?l:map.Boundary(k,keys)-l);
+                            }
+                            else val=map.X(val/width)*width;
+                        }
                         args[j]=shape==3 || j-start<2 ? Pos(val-(x?width/2:360)) : Len(val);
                     }
                     Row(e.Key,string.Join(",",args));
@@ -202,6 +238,15 @@ namespace KeySkin
             {
                 bool lane=p.Name.StartsWith("note-") || p.Name=="bar" || p.Name.StartsWith("bar-");
                 bool child=doc.DrawParent(p)!=null;
+                bool mapped=false;
+                if(map!=null)
+                {
+                    Part parent=doc.DrawRoot(p);
+                    double w0=doc.DrawnExtent(parent,true)/1280;
+                    double cx=doc.Coord(parent,"pos",true)/1280+(.5-doc.GridAnchor(parent)%3*.5)*w0;
+                    mapped=lane || map.Art(parent.Name,cx,w0,doc.DrawnExtent(parent,false)/720);
+                    if(!mapped && ratio==1)return;
+                }
                 bool gauge=p.Name=="score-hp" || p.Name=="hp-1" || p.Name=="hp-2" || p.Name=="progress";
                 bool digits=p.Name.StartsWith("score-") && !gauge;
                 double z=doc.Number(doc.DrawRoot(p),"zindex",0);
@@ -212,6 +257,7 @@ namespace KeySkin
                     string name=end==0?"pos":"pos2",size=end==0?"size":"size2";
                     bool hasPos=p.Props.ContainsKey(name);
                     double x=doc.LocalCoord(p,name,true)*width/1280-(child?0:width/2);
+                    if(mapped) x=child?x*map.Factor:(map.X(x/width+.5)-.5)*width;
                     double y=doc.LocalCoord(p,name,false);
                     bool project=plane && cam.InDepthRange(y);
                     double NewY(double q)=>project?cam.UnprojectY(360+q*(cam.Y(y)-360)):360+q*(y-360);
@@ -222,6 +268,15 @@ namespace KeySkin
                     if(end==0 && w==0 && h==0 && !digits && !p.Props.ContainsKey("fsize") && (p.Props.ContainsKey("tex") || p.Props.ContainsKey("frame")))
                     {
                         w=doc.DrawnExtent(p,true)*width/1280;h=doc.DrawnExtent(p,false);
+                    }
+                    if(mapped)
+                    {
+                        if(end==0 && (w==0 || h==0))
+                        {
+                            if(w==0)w=doc.DrawnExtent(p,true)*width/1280;
+                            if(h==0)h=doc.DrawnExtent(p,false);
+                        }
+                        w*=map.Factor;
                     }
                     if(end==1 && project && !p.Props.ContainsKey(size))
                     {
@@ -248,12 +303,12 @@ namespace KeySkin
                 foreach(var p in doc.Parts.Values.OrderBy(t=>t.Created))
                     if(p.Name!="touch" && (p.Props.ContainsKey("pos") || p.Props.ContainsKey("size") ||
                         p.Props.ContainsKey("fsize") || p.Name.StartsWith("score-") || p.Name.StartsWith("judge-"))) Node(p);
-                if(!doc.Parts.ContainsKey("pause"))
+                if(ratio<1 && !doc.Parts.ContainsKey("pause"))
                 {
                     code.AppendLine("pause").AppendLine("    tex=ui-play-pause.png").AppendLine("    anchor=0").AppendLine("    zindex=105");
                     Row("pos",Pos(-width/2)+","+Pos(354));Row("size","0,"+Len(67));
                 }
-                if(!doc.Parts.ContainsKey("progress"))
+                if(ratio<1 && !doc.Parts.ContainsKey("progress"))
                 {
                     code.AppendLine("progress").AppendLine("    type=0").AppendLine("    type2=0").AppendLine("    anchor=0").AppendLine("    zindex=106");
                     Row("tex",id+"-progress.png");
@@ -264,6 +319,7 @@ namespace KeySkin
                 if(cover!=null && cover.Opacity>0)
                     code.AppendLine(CoverNode(Pos(width*(cover.Left/100-.5))+","+Pos(360-7.2*cover.Top),
                         Len(width*cover.Width/100)+","+Len(7.2*cover.Height)));
+                if(ratio==1)return code.ToString();
                 Mask(1,"0","0",Pos(-width/2),"100%"); Mask(2,Pos(width/2),"0",Pos(-width/2),"100%");
                 Mask(3,"0","0","100%",Pos(-360)); Mask(4,"0",Pos(360),"100%",Pos(-360));
                 return code.ToString();

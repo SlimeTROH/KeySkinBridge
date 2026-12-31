@@ -1,0 +1,49 @@
+name: Sync signed stable updates
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: keyskinbridge-stable-mirrors
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'SlimeTROH/KeySkinBridge' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Fetch and validate the current stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir bundle -p stable.json -p update.zip -p MalodyKeyBridge.exe -p 'delta-*.bin'
+          node tools/updates/mirror.mjs verify bundle "$tag"
+      - name: Sync public CNB release and index
+        id: cnb
+        if: vars.KSB_CNB != ''
+        continue-on-error: true
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          KSB_CNB: ${{ vars.KSB_CNB }}
+        run: node tools/updates/mirror.mjs cnb bundle "$TAG"
+      - name: Deploy dedicated Pages site
+        if: vars.KSB_PAGES != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          KSB_PAGES: ${{ vars.KSB_PAGES }}
+          KSB_PAGES_HOST: ${{ vars.KSB_PAGES_HOST }}
+        run: node tools/updates/mirror.mjs pages bundle "$TAG"
+      - name: Report CNB failures after trying both mirrors
+        if: always() && steps.cnb.outcome == 'failure'
+        run: exit 1

@@ -17,7 +17,7 @@ using Microsoft.Win32;
 
 namespace KeySkin
 {
-    internal sealed class Studio : Screen
+    internal sealed partial class Studio : Screen
     {
         enum Mode { Idle, Reading, Writing }
         enum Page { Workspace, Log, Help }
@@ -70,6 +70,8 @@ namespace KeySkin
         }
 
         bool Busy => mode != Mode.Idle;
+        public bool IsBusy => Busy || importingJudge;
+        public bool HasJobs => jobs.Count!=0;
         public bool IsConverting => mode == Mode.Writing;
         public Task WaitPreviewAsync()
         {
@@ -87,6 +89,7 @@ namespace KeySkin
 
         public Studio() : base("Studio.xaml")
         {
+            Text("BuildVersion").Text=UpdateClient.Current.ToString(3);
             list = Get<ListBox>("Jobs");
             list.ItemsSource = jobs;
             output = Box("Output");
@@ -141,6 +144,7 @@ namespace KeySkin
 
         void WireEvents()
         {
+            WireTracks();
             // 顶栏视图切换
             Get<RadioButton>("WorkspaceTab").Checked += (s, e) => { if (!internalChange) Navigate(Page.Workspace); };
             Get<RadioButton>("LogTab").Checked += (s, e) => { if (!internalChange) Navigate(Page.Log); };
@@ -290,7 +294,7 @@ namespace KeySkin
                 if (BatchSettings.Number(Box("Od").Text, 0, 10, out double od)) simulation.Od = od;
                 Changed();
             };
-            foreach (string id in new[] { "AutoOd", "Ratio", "Counters", "Judge6", "Combo", "Card" })
+            foreach (string id in new[] { "AutoOd", "Ratio", "Counters", "Judge6", "NativeJudge", "Combo", "Card" })
             {
                 Toggle(id).Click += (s, e) =>
                 {
@@ -298,6 +302,9 @@ namespace KeySkin
                     simulation.UseOsuOd = On("AutoOd");
                     simulation.ShowRatio = On("Ratio");
                     simulation.ShowJudgeCounts = On("Counters");
+                    if(id=="Judge6" && On(id))Toggle("NativeJudge").IsChecked=false;
+                    if(id=="NativeJudge" && On(id))Toggle("Judge6").IsChecked=false;
+                    simulation.ShowMalodyJudge=On("NativeJudge");
                     simulation.ShowJudge6 = On("Judge6");
                     if (!simulation.ShowJudge6) CancelJudgeImport();
                     simulation.ReplaceNativeCombo = On("Combo");
@@ -386,6 +393,7 @@ namespace KeySkin
             stage.EndEdit = () => Changed();
 
             // 队列与导入操作
+            Click("FromGame",FromLibrary);
             Click("AddFiles", PickFiles);
             Click("AddFolder", PickFolder);
             list.SelectionChanged += (s, e) =>
@@ -552,6 +560,7 @@ namespace KeySkin
         void SwitchRightTab(RightTab next)
         {
             rightTab = next;
+            RenderStage();
             Show("PanelConvert", next == RightTab.Convert);
             Show("PanelSim", next == RightTab.Sim);
             Show("PanelLayout", next == RightTab.Layout);
@@ -686,6 +695,7 @@ namespace KeySkin
             Toggle("Ratio").IsChecked = simulation.ShowRatio;
             Toggle("Counters").IsChecked = simulation.ShowJudgeCounts;
             Toggle("Judge6").IsChecked = simulation.ShowJudge6;
+            Toggle("NativeJudge").IsChecked = simulation.ShowMalodyJudge && !simulation.ShowJudge6;
             Toggle("Combo").IsChecked = simulation.ReplaceNativeCombo;
             Toggle("Card").IsChecked = simulation.ShowResultCard;
             int jpIdx = Array.FindIndex(OsuSim.JudgePresets, p => p.Id.Equals(OsuSim.NormalizeJudgePreset(simulation.JudgePreset), StringComparison.OrdinalIgnoreCase));
@@ -726,7 +736,7 @@ namespace KeySkin
             if(!simulation.AutoLayout || !simulation.HasAnyOutput || !HasCurrentPreview || !PreviewV)
                 return simulation;
             if(!Program.TryAspect(aspect.Text,out double ratio)) ratio=16d/9;
-            return (previewData.Hud ?? HudLayout.FromPreview(previewData,ratio)).Fit(simulation);
+            return (previewData.Hud ?? HudLayout.FromPreview(previewData,ratio)).Fit(simulation,TrackValues()??previewData.SavedTrack);
         }
 
         void AvoidOriginalHud()
@@ -789,6 +799,8 @@ namespace KeySkin
             activeWidget = 0;
             lastJudgeKey = null;
             Toggle("Cut").IsChecked = Toggle("Native").IsChecked = false;
+            Toggle("Tracks").IsChecked=false;
+            SetTrack(50,40);
             Toggle("Shade").IsChecked=false;
             ResetShade();
             Toggle("Hands").IsChecked=false;
@@ -1181,6 +1193,7 @@ namespace KeySkin
             }
             bool resized=On("Hands") && Target!=ConvertTarget.OsuMania;
             stage.Shade=CurrentShade();
+            stage.SetTracks(HasCurrentPreview?previewData:null,TrackValues(),!Busy && rightTab==RightTab.Layout && On("Tracks"));
             stage.HandsScale=resized?Get<Slider>("HandsSlider").Value/100:1;
             stage.DeviceAspect=stage.HandsScale<1 && Program.TryAspect(Select("HandsPreview").SelectedItem as string ?? "",out double device)?device:0;
             RefreshJudgePreview(visibleSim);
@@ -1242,6 +1255,11 @@ namespace KeySkin
                 if(int.TryParse(Box("HandsValue").Text,out int pct) && pct>=SmallHands.MinimumPercent && pct<=100) options.Hands=pct;
                 else error="小手手模式请输入 40 到 100 的整数百分比。";
             }
+            if(error==null && On("Tracks"))
+            {
+                options.Tracks=TrackValues();
+                if(options.Tracks==null) error="轨道总宽需为 5–100%，请让左右边缘都在画面内。";
+            }
             if (error == null && hasCut && On("Cut"))
             {
                 if (BatchSettings.Number(Box("CutValue").Text, 0, 300, out double n)) options.Cut = n;
@@ -1292,7 +1310,7 @@ namespace KeySkin
             {
                 var previous = job.Route;
                 job.Route = Resolve(job.Format);
-                string reason = job.Route.Blocked(cut, hud, On("Hands") || On("Shade"));
+                string reason = job.Route.Blocked(cut, hud, On("Hands") || On("Shade"), On("Tracks"));
                 if (reason == null && job.Keys.Length != 0 && job.OutputKeys.Length == 0)
                     reason = "跨版本仅支持 3K 到 10K";
                 if (job.Block != reason || previous != job.Route)
@@ -1379,7 +1397,7 @@ namespace KeySkin
             Show("SimPanelBody", hasV);
             if (!hasV)
             {
-                Text("SimBlockedText").Text = "将输出目标切为「Malody V」即可启用并实时预览计分 HUD、判定条与 6 档判定图（源已是 V 时会自动原地调整）。";
+                Text("SimBlockedText").Text = "将输出目标切为「Malody V」即可启用并实时预览计分 HUD、判定条与 6 档判定图（V 皮肤会另存为新包）。";
                 Btn("SwitchToVRoute2").Content = switchVLabel;
             }
             else
@@ -1387,7 +1405,7 @@ namespace KeySkin
                 Show("SimOffTip", !anyHud);
                 if (!anyHud)
                 {
-                    Text("SimOffTipText").Text = "开启「osu! 计分显示」可在 V 中实时显示 osu! 准度、分数、连击与 6 档判定；也可单独开启「实时判定条」（采用 Malody 原生 3 档判定）。" +
+                    Text("SimOffTipText").Text = "开启「osu! 计分显示」后，默认保留 Malody 连击，隐藏两套判定图。可单独开启判定条，保留皮肤原有显示。" +
                         (same ? "\n\n均关闭时保留源皮肤已有脚本。" : "");
                 }
                 Show("SimStandaloneTip", !sim && bar);
@@ -1400,6 +1418,7 @@ namespace KeySkin
             // Tab 3: HUD 布局
             Btn("CenterTrack").IsEnabled = anyHud && PreviewV && HasCurrentPreview && FocusJob?.Block == null;
             Btn("Avoid").IsEnabled = Btn("CenterTrack").IsEnabled;
+            UpdateTrackTip();
             Show("LayoutEmptyBox", !anyHud);
             Show("LayoutControls", anyHud);
             if (!anyHud)
@@ -1430,7 +1449,9 @@ namespace KeySkin
                 cutSlider.Opacity = cutOn ? 1.0 : 0.45;
                 Box("CutValue").Opacity = cutOn ? 1.0 : 0.55;
             }
-            Text("StageHint").Text = HasCurrentPreview && previewData.UnlockedTrack && PreviewV
+            Text("StageHint").Text = On("Tracks") && HasCurrentPreview && !previewData.CanMoveTrack ? TrackLayout.Unsupported
+                : On("Tracks") && rightTab==RightTab.Layout ? "拖动轨道中部左右移动，拖动两侧边线调整宽度。"
+                : HasCurrentPreview && previewData.UnlockedTrack && PreviewV
                 ? "按皮肤保存的轨道参数预览。未锁定的轨宽或倾角会随游戏设置变化。"
                 : FocusJob?.Block != null
                 ? "本项将跳过 · " + FocusJob.Block

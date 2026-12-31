@@ -300,6 +300,53 @@ internal static class DesktopCheck
         studio = new Studio();
         var run = View<Button>("Run");
         var list = View<ListBox>("Jobs");
+        if(args.Length==1 && args[0]=="--tracks")
+        {
+            Click(View<Button>("TabLayout"));
+            Toggle(View<CheckBox>("Tracks"),true);
+            View<TextBox>("TrackWidth").Text="32";
+            View<TextBox>("TrackCenter").Text="42";
+            await Draw("track-edit");
+            await Draw("track-small",900,560);
+            Click(View<Button>("TrackRight"));
+            Check(View<TextBox>("TrackCenter").Text=="84","right edge");
+            Click(View<Button>("TrackMiddle"));
+            Check(View<TextBox>("TrackCenter").Text=="50","centre track");
+            Click(View<Button>("TrackReset"));
+            Check(View<CheckBox>("Tracks").IsChecked==false,"restore");
+            Toggle(View<CheckBox>("Sim"),true);
+            Check(new[]{"Combo","Judge6","NativeJudge"}.All(n=>View<CheckBox>(n).IsChecked==false),"hidden grade defaults, original combo");
+            Toggle(View<CheckBox>("Judge6"),true);
+            Toggle(View<CheckBox>("NativeJudge"),true);
+            Check(View<CheckBox>("Judge6").IsChecked==false,"native grade selected");
+            Toggle(View<CheckBox>("Judge6"),true);
+            Check(View<CheckBox>("NativeJudge").IsChecked==false,"osu grade selected");
+            Toggle(View<CheckBox>("Judge6"),false);
+            var owner=new Window();
+            var entries=InstalledSkins.Scan(InstalledSkins.Locate(),Console.WriteLine);
+            Console.WriteLine("Installed Key skins "+entries.Count);
+            var installed=new InstalledSkins(null,entries);
+            installed.Root.Measure(new Size(590,510)); installed.Root.Arrange(new Rect(0,0,590,510));
+            Snapshot("installed-skins",590,510,1,installed.Root);
+            var updates=new UpdateDialog(owner,studio);
+            var grid=updates.Root;
+            grid.UpdateLayout();
+            grid.Measure(new Size(510,double.PositiveInfinity));grid.Arrange(new Rect(0,0,510,grid.DesiredSize.Height));
+            grid.UpdateLayout();
+            Snapshot("update-dialog",510,(int)Math.Ceiling(grid.DesiredSize.Height),1,grid);
+            var access=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            var offer=new UpdateClient.Offer{Source="CNB",Package=new UpdatePackage{Version="2.1.99",
+                Notes="测试公告 · 此处显示已验证的更新内容。",Patches=new UpdateAsset[0]}};
+            typeof(UpdateDialog).GetField("offer",access).SetValue(updates,offer);
+            foreach(var method in new[]{"ShowOffer","Present"})typeof(UpdateDialog).GetMethod(method,access).Invoke(updates,null);
+            Check(View<Button>("Updates").Content.ToString().Contains("2.1.99"),"update badge");
+            grid.UpdateLayout();
+            grid.Measure(new Size(510,double.PositiveInfinity));grid.Arrange(new Rect(0,0,510,grid.DesiredSize.Height));
+            grid.UpdateLayout();
+            Snapshot("update-available",510,(int)Math.Ceiling(grid.DesiredSize.Height),1,grid);
+            await Draw("update-badge",900,560);
+            return;
+        }
 
         if (args.Length == 3 && args[0] == "--export-judge")
         {

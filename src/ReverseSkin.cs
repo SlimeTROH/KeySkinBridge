@@ -17,7 +17,8 @@ namespace KeySkin
         readonly string root,Script;
         readonly VMsg Meta,KeyMeta;
         readonly int Keys,Angle;
-        readonly double Width,Scale,JudgeY,VAngle,Pitch,Pivot,Compensation;
+        readonly double Width,Scale,JudgeY,VAngle,Pitch,Pivot,Compensation,TrackOrigin,OriginalPitch;
+        readonly TrackLayout Placement;
         const double Height=720;
         readonly bool ThreeD,IsBridge,for4xRuntime;
         readonly double SourceLnCutPx,EffectiveLnCutPx;
@@ -121,6 +122,10 @@ namespace KeySkin
                 }
                 else Warn("缺少 V 皮肤脚本，按布局文件转换。");
             }
+            OriginalPitch=Pitch;
+            Placement=LnCutAdjust.SavedTrack(Script);
+            TrackOrigin=Width*(Placement?.Center/100??.5);
+            if(Placement!=null)Pitch=Width*Placement.Width/100/Keys;
             IsBridge=(Script.Contains("local legacyBodies =") && Script.Contains("local tiledLanes ="))
                 || Script.Contains("PlayNoteKeySkin in charge");
             if(IsBridge)
@@ -305,7 +310,7 @@ namespace KeySkin
             if(!Regex.IsMatch(text,@"(?i)(?<!\d)"+Keys+@"k\b")) text+=" ["+Keys+"K]";
             return text;
         }
-        void Save(string output,Action<string> log,Conversion.Result result,int? hands=null,TopCover shade=null)
+        void Save(string output,Action<string> log,Conversion.Result result,int? hands=null,TopCover shade=null,TrackLayout tracks=null)
         {
             if(shade!=null) Modules.RemoveAll(m=>Label(m)==TopCover.Name && m.M(7).S(1)==TopCover.File);
             string title=Title(Path.GetFileNameWithoutExtension(archive.Filename));
@@ -395,9 +400,9 @@ namespace KeySkin
                     var parsed=new Mui(check,"script-key-"+Keys+"K.mui",Keys,Width/Height);
                     if(!parsed.Parts.ContainsKey("note-1")) throw new InvalidDataException("旧版入口复读失败。");
                 }
-                if(hands<100 || shade!=null)
+                if(hands<100 || shade!=null || tracks!=null)
                 {
-                    result.Files.AddRange(SmallHands.Legacy(tmp,output,log,Width/Height,hands??100,null,name,shade).Files);
+                    result.Files.AddRange(SmallHands.Legacy(tmp,output,log,Width/Height,hands??100,null,name,shade,tracks:tracks).Files);
                     return;
                 }
                 var target=Conversion.Commit(tmp,output,name,".msz");
@@ -481,7 +486,7 @@ namespace KeySkin
                 throw new InvalidDataException(lastReason??"当前仅支持 2D 直轨皮肤转为 osu!mania。");
             return result;
         }
-        public static Conversion.Result ConvertPackage(string input,string output,Action<string> log,double aspect,double compensation,double? lnCutPx=null,int? hands=null,TopCover shade=null)
+        public static Conversion.Result ConvertPackage(string input,string output,Action<string> log,double aspect,double compensation,double? lnCutPx=null,int? hands=null,TopCover shade=null,TrackLayout tracks=null)
         {
             string path=Path.GetFullPath(input);
             if(File.Exists(path) && Path.GetFileName(path).Equals("info.asm",StringComparison.OrdinalIgnoreCase)) path=Path.GetDirectoryName(path);
@@ -492,7 +497,7 @@ namespace KeySkin
                 if(entries.Length==0) throw new InvalidDataException("没有找到 V 皮肤布局 info.asm。");
                 foreach(string entry in entries)
                 {
-                    try { new ReverseSkin(archive,entry,aspect,compensation,for4xRuntime:true,lnCutPx:lnCutPx).Save(Path.GetFullPath(output),log,result,hands,shade); }
+                    try { new ReverseSkin(archive,entry,aspect,compensation,for4xRuntime:true,lnCutPx:lnCutPx).Save(Path.GetFullPath(output),log,result,hands,shade,tracks); }
                     catch(Exception e) when(entries.Length>1 && !(e is OutOfMemoryException))
                     { ++result.Failed;log("  失败  "+entry+"　"+e.Message); }
                 }

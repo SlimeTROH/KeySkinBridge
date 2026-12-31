@@ -10,8 +10,8 @@ using System.Text;
 [assembly:AssemblyTitle("Malody & osu!mania 皮肤双向转换器")]
 [assembly:AssemblyDescription("Malody 4.x ↔ Malody V ↔ osu!mania（直轨） · 支持投机取巧调整")]
 [assembly:AssemblyCompany("SlimeTROH · Gemini · GPT · Anson_98")]
-[assembly:AssemblyVersion("2.1.16.0")]
-[assembly:AssemblyFileVersion("2.1.16.0")]
+[assembly:AssemblyVersion("2.1.17.0")]
+[assembly:AssemblyFileVersion("2.1.17.0")]
 namespace KeySkin
 {
     internal static class Program
@@ -59,6 +59,7 @@ namespace KeySkin
         [STAThread]
         static int Main(string[] args)
         {
+            if(args!=null && args.Length>0 && args[0]==UpdateInstall.Command) return UpdateInstall.Apply(args);
             bool isCli = false;
             bool checkEnvOnly = false;
             if (args != null)
@@ -109,7 +110,7 @@ namespace KeySkin
         static int RunCli(string[] args)
         {
             if(args.Contains("--help"))
-            { Console.WriteLine("MalodyKeyBridge.exe --convert [--to auto|v|4x|osu|both|lncut] [--judge auto|universal|hide300g|universal-hide300g] [--ln-cut 0-300] [--small-hands 40-100] [--sudden H,W,Fade,Opacity,X,Y] [--no-auto-hud] [--osu-sim] [--hitbar] [--osu-od 0-10] [--osu-mode v1|v2|lazer] [--osu-v2] [--osu-lazer] [--osu-judge6] [--osu-judge-preset default|otya|laba|plumbum|cowson|genshin] [--osu-judge-source osu皮肤路径] [--osu-no-card] [--osu-no-hitbar] [--osu-hitbar-pos X,Y[,缩放%]] [--osu-jcnt-pos X,Y[,sz]] [--osu-score-pos X,Y[,sz]] [--osu-acc-pos X,Y[,sz]] [--osu-ratio-pos X,Y[,sz]] [--out 输出目录] [--aspect 16:9] [--stock 4.3.7目录或skin.dll] [--thickness 0-100] [--native-notes] [--check-env] 皮肤包或文件夹 [更多输入 ...]\n支持 Malody 4.x (.msz) ↔ Malody V (.msp) ↔ osu!mania (.osk/skin.ini，仅直轨)，同版本面尾缩短与 V 计分注入使用 --to lncut。小手手模式在 --to 4x 或 --to v 下使用 --small-hands 40-100。\n--osu-sim 注入实时 osu! 模拟（支持 v1 / v2 / lazer 三种规则）；--osu-judge-preset / --osu-judge-source 可指定内置预设或任意 osu! 皮肤提取 6 档判定图；--hitbar 可不开 osu! 计分单独注入 Malody 原生 3 档判定实时判定条；--check-env 输出本机运行环境诊断。"); return 0; }
+            { Console.WriteLine("MalodyKeyBridge.exe --convert [--to auto|v|4x|osu|both|lncut] [--judge auto|universal|hide300g|universal-hide300g] [--ln-cut 0-300] [--small-hands 40-100] [--track 中心%,总宽%] [--sudden H,W,Fade,Opacity,X,Y] [--no-auto-hud] [--osu-sim] [--hitbar] [--osu-od 0-10] [--osu-mode v1|v2|lazer] [--osu-v2] [--osu-lazer] [--osu-judge6] [--osu-combo] [--malody-judge] [--osu-judge-preset default|otya|laba|plumbum|cowson|genshin] [--osu-judge-source osu皮肤路径] [--osu-no-card] [--osu-no-hitbar] [--osu-hitbar-pos X,Y[,缩放%]] [--osu-jcnt-pos X,Y[,sz]] [--osu-score-pos X,Y[,sz]] [--osu-acc-pos X,Y[,sz]] [--osu-ratio-pos X,Y[,sz]] [--out 输出目录] [--aspect 16:9] [--stock 4.3.7目录或skin.dll] [--thickness 0-100] [--native-notes] [--check-env] 皮肤包或文件夹 [更多输入 ...]\n支持 Malody 4.x (.msz) ↔ Malody V (.msp) ↔ osu!mania (.osk/skin.ini，仅直轨)，同版本面尾缩短与 V 计分注入使用 --to lncut。小手手模式在 --to 4x 或 --to v 下使用 --small-hands 40-100。\n--osu-sim 注入实时 osu! 模拟（支持 v1 / v2 / lazer 三种规则）；--osu-judge-preset / --osu-judge-source 可指定内置预设或任意 osu! 皮肤提取 6 档判定图；--hitbar 可不开 osu! 计分单独注入 Malody 原生 3 档判定实时判定条；--check-env 输出本机运行环境诊断。"); return 0; }
                 bool native=args.Contains("--native-notes");
                 bool reverse=args.Contains("--reverse");
                 bool explicitNoHitBar=false;
@@ -118,11 +119,19 @@ namespace KeySkin
                 double? lnCutPx=null;
                 int? hands=null;
                 TopCover cover=null;
+                TrackLayout tracks=null;
                 var osuSim=new OsuSimOptions();
                 string output=null,stock=AdjacentStock(); var inputs=new List<string>(); int thickness=native?0:100; double aspect=16d/9;
                 for(int i=0;i<args.Length;i++)
                 {
                     if(args[i]=="--convert" || args[i]=="--reverse" || args[i]=="--native-notes") continue;
+                    if(args[i]=="--track")
+                    {
+                        if(++i>=args.Length){Console.Error.WriteLine("--track 轨道中心,轨道总宽度，例如 45,40");return 2;}
+                        try {tracks=TrackLayout.Parse(args[i]);}
+                        catch(ArgumentException ex){Console.Error.WriteLine(ex.Message);return 2;}
+                        continue;
+                    }
                     if(args[i]=="--sudden")
                     {
                         if(++i>=args.Length) { Console.Error.WriteLine("--sudden 高度[,宽度,渐变,不透明度,水平位置,垂直位置]");return 2; }
@@ -168,12 +177,14 @@ namespace KeySkin
                         }
                         osuSim.ShowHitBar=true; osuSim.HitBarX=hx; osuSim.HitBarY=hy; continue;
                     }
-                    if(args[i]=="--osu-judge6") { osuSim.Enabled=true; osuSim.ShowJudge6=true; continue; }
+                    if(args[i]=="--osu-combo") { osuSim.Enabled=true; osuSim.ReplaceNativeCombo=true;continue; }
+                    if(args[i]=="--malody-judge") { osuSim.Enabled=true;osuSim.ShowMalodyJudge=true;osuSim.ShowJudge6=false;continue; }
+                    if(args[i]=="--osu-judge6") { osuSim.Enabled=true; osuSim.ShowJudge6=true;osuSim.ShowMalodyJudge=false; continue; }
                     if(args[i]=="--osu-judge-preset")
                     {
                         if(++i>=args.Length || !OsuSim.IsKnownJudgePreset(args[i]))
                         { Console.Error.WriteLine("--osu-judge-preset 支持：default、otya、laba、plumbum、cowson 或 genshin。"); return 2; }
-                        osuSim.Enabled=true; osuSim.ShowJudge6=true; osuSim.JudgePreset=OsuSim.NormalizeJudgePreset(args[i]); continue;
+                        osuSim.Enabled=true; osuSim.ShowJudge6=true; osuSim.ShowMalodyJudge=false; osuSim.JudgePreset=OsuSim.NormalizeJudgePreset(args[i]); continue;
                     }
                     if(args[i]=="--osu-judge-source")
                     {
@@ -181,7 +192,7 @@ namespace KeySkin
                         { Console.Error.WriteLine("--osu-judge-source 需要指定 osu! 皮肤路径（.osk / 文件夹 / skin.ini）。"); return 2; }
                         if(!osuSim.ImportJudge(args[i],out string jErr))
                         { Console.Error.WriteLine(jErr); return 2; }
-                        osuSim.Enabled=true; osuSim.ShowJudge6=true; continue;
+                        osuSim.Enabled=true; osuSim.ShowJudge6=true;osuSim.ShowMalodyJudge=false; continue;
                     }
                     if(args[i]=="--osu-od")
                     {
@@ -268,7 +279,7 @@ namespace KeySkin
                     try {
                         var fmt=Conversion.DetectFormat(f);
                         double factor=Conversion.Factor(fmt,target,native,args.Contains("--thickness")?(int?)thickness:null);
-                        if(Conversion.Convert(f,output??Conversion.DefaultOutput(f,target,fmt),target,Console.WriteLine,factor,aspect,stock,native,judgeMode,lnCutPx,osuSim.HasAnyOutput?osuSim:null,hands,cover).Failed>0) code=1;
+                        if(Conversion.Convert(f,output??Conversion.DefaultOutput(f,target,fmt),target,Console.WriteLine,factor,aspect,stock,native,judgeMode,lnCutPx,osuSim.HasAnyOutput?osuSim:null,hands,cover,tracks).Failed>0) code=1;
                     }
                     catch(Exception ex) { Console.Error.WriteLine(InputName(f)+"："+ex.Message); code=1; }
                 }

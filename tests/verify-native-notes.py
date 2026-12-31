@@ -50,7 +50,8 @@ with tempfile.TemporaryDirectory() as temp:
     default = convert('default')
     preferred = convert('native','--native-notes')
     thickness = convert('thickness','--native-notes','--thickness','100')
-    assert all(not v[0] for v in default.values())
+    assert [k for k in sorted(default) if default[k][0]]==[4,6]  # straight only
+    for k in (4,6):assert default[k]==preferred[k]
     assert [k for k in sorted(preferred) if preferred[k][0]]==[4,6,7]
     for k in [5,8,9]:
         assert preferred[k]==default[k],k

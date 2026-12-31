@@ -9,6 +9,8 @@ obj/
 *.msp
 *.osk
 *.tmp
+*.dpapi
+*.pfx
 
 # Local verification scratch & isolated player workspaces
 work/
